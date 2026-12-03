@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>TETR.IO private room bot</title>
+<style>
+  body { font: menu; width: 19rem; padding: .75rem; }
+  button { margin: .3rem .2rem .3rem 0; }
+</style>
+<h1>Private room bot</h1>
+<p role="status">Connecting to the local bridge…</p>
+<p><a hidden target="_blank" rel="noopener"></a></p>
+<form hidden>
+  <label>Private room code <input required maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="off"></label>
+  <button>Join with bot</button>
+</form>
+<button id="create" hidden>Create private room</button>
+<button id="start" hidden>Start match</button>
+<button id="stop" hidden>Disconnect bot</button>
+<script src="popup.js"></script>
+</html>

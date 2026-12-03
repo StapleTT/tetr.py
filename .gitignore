@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+live/node_modules/
+live/firefox/bridge-session.json

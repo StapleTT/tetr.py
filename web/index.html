@@ -1,0 +1,24 @@
+﻿<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetr.py · Practice lab</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
+<body><header><div class="brand"><i aria-hidden="true">▦</i> tetr.py</div><span>Practice lab</span><button id="configure">Match settings</button></header>
+<main><div class="heading"><div><small>LOCAL SIMULATOR</small><h1>Practice board</h1></div><div id="status" role="status">Connecting…</div></div>
+<div class="layout"><aside class="left"><section><h2>Hold</h2><canvas id="hold" width="110" height="56" aria-label="Held piece"></canvas></section>
+<section><h2>Next pieces</h2><canvas id="queue" width="110" height="240" aria-label="Upcoming pieces"></canvas></section>
+<section><h2>Incoming</h2><strong id="garbage">0</strong> <span>lines</span><div id="garbageBar"></div></section></aside>
+<div class="arena"><canvas id="board" width="300" height="660" aria-label="Live ten-column playfield"></canvas><div class="transport">
+<button id="play" class="primary" disabled>Start bot</button><button id="step" title="Play one placement">Step</button>
+<label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label></div></div>
+<aside class="right"><section><h2>Match telemetry</h2><div class="metrics"><div><strong id="pps">0.00</strong><small>PPS</small></div><div><strong id="apm">0.0</strong><small>APM</small></div></div>
+<dl><dt>Placements</dt><dd id="pieces">0 / 100</dd><dt>Lines cleared</dt><dd id="lines">0</dd><dt>Back-to-back</dt><dd id="chain">0</dd><dt>Combo</dt><dd id="combo">0</dd></dl></section>
+<section><h2>Decision inspector</h2><h3 id="mode">Controlled offense</h3><p id="reason">Start the bot or step through one placement.</p>
+<label class="check"><input id="debug" type="checkbox" checked> Show target on board</label><div id="candidates"></div>
+<h2 class="sub">Inputs</h2><div id="inputs" aria-label="Most recent inputs">—</div></section>
+<section><h2>Replay</h2><div class="buttons"><button id="watch">Review match</button><button id="save">Export JSON</button><label class="button">Load replay<input id="load" type="file" accept=".json,application/json"></label></div></section>
+<details><summary>Keyboard controls</summary><p>Pause at a piece boundary to play. ← → move, ↓ soft drop, ↑ or X rotate clockwise, Z counterclockwise, A half-turn when enabled, C hold, Space hard drop. Finish the piece to resume the bot.</p></details></aside></div></main>
+<dialog id="settings"><form id="config"><div class="dialoghead"><h2>Match settings</h2><button type="button" id="close" aria-label="Close settings">×</button></div>
+<div class="fields"><label>Skill profile<select id="profile"></select></label><label>Seed<input type="number" id="seed" required value="1" step="1"></label>
+<label>Opening<select id="opening"><option>Auto</option><option>T-Spin Double</option><option>Quad well</option><option>Flexible</option></select></label>
+<label class="check"><input type="checkbox" id="pressure" checked> Garbage waves</label><label class="check"><input type="checkbox" id="half"> Allow basic 180°</label></div>
+<details><summary>Player tuning</summary><div id="tuning" class="fields"></div></details><p>Starting a match replaces the current session. Export its replay first to keep it.</p><button class="primary">Start new match</button></form></dialog>
+</body></html>
