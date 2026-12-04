@@ -1,7 +1,4 @@
 {
-  "dependencies": {
-    "@haelp/teto": "4.2.8"
-  },
   "devDependencies": {
     "playwright-core": "^1.65.2"
   }
