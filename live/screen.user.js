@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO screen player
 // @namespace    tetr.py
-// @version      2.80
+// @version      2.81
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -28,7 +28,7 @@
     down: ["ArrowDown", "ArrowDown", 40]
   };
   // Shown in the panel; keep in step with @version above.
-  const VERSION = "2.80";
+  const VERSION = "2.81";
   const state = {running: false, message: "Screen player ready, ` starts", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
   let frame, geometry, panel, generation = 0, buffer = new Uint8Array(0);
   let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0, rival, rivalFound, rivalAt=-Infinity;
@@ -319,7 +319,11 @@
     let floor=0;
     while (floor<10 && [...Array(10).keys()].every(col=>dark(col,19-floor))) floor++;
     let hidden=false;
-    for (let y=-2;y<20;y++) for (let col=0;col<10;col++) {
+    // Four rows above the board are read (as many as the read area holds over a raised
+    // floor): with the spawn blocked, the warning crosses fill the two rows above the board
+    // and the piece spawns over them, out of a 2-row read. The bot then waited until it had
+    // fallen into view, and the opponent finished it off meanwhile.
+    for (let y=floor-4;y<20;y++) for (let col=0;col<10;col++) {
       // Under the danger sign columns 1-2 are as planned (empty with no plan).
       if (!col) hidden=y>=0 && sign(geometry,bottom+(y-floor-19.5)*cell);
       if (hidden && col<2) { if (locked && locked[y]>>col & 1) board[y]|=1<<col; continue; }
@@ -479,7 +483,7 @@
       while (y<target && fits(board,kind,v.r,v.x,y+1)) y++;
       if (y!==v.y) { v.y=y; v.spun=false; }
       const key=((v.r*20+v.x+5)*40+v.y+10)*2+v.spun;
-      if (v.y>=-4 && !seen.has(key)) { seen.add(key); queue.push(v); }
+      if (v.y>=-6 && !seen.has(key)) { seen.add(key); queue.push(v); }
     };
     visit(root);
     for (let i=0;i<queue.length;i++) {

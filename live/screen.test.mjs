@@ -74,9 +74,11 @@ test("a piece above the board is read under the spawn warning's red crosses", as
       // A Z (the crosses' red) with two crosses beside its top row.
       const Z=[1,.25,.25];
       return [read([[4,-1,O],[5,-1,O],[3,-2,X],[4,-2,X],[5,-2,X]]), read([[3,-1,J],[4,-1,J],[5,-1,J],[3,-2,X],[4,-2,X]]),
-        read([[3,-2,Z],[4,-2,Z],[4,-1,Z],[5,-1,Z],[5,-2,"cross"],[6,-2,"cross"]])];
+        read([[3,-2,Z],[4,-2,Z],[4,-1,Z],[5,-1,Z],[5,-2,"cross"],[6,-2,"cross"]]),
+        // With the spawn blocked, the piece spawns over two rows of crosses.
+        read([[4,-4,O],[5,-4,O],[4,-3,O],[5,-3,O],[3,-2,"cross"],[4,-2,"cross"],[5,-2,"cross"],[4,-1,"cross"],[5,-1,"cross"]])];
     });
-    assert.deepEqual(reading, [[["O",4,-2]], [["J",3,-2]], [["Z",3,-2]]]);
+    assert.deepEqual(reading, [[["O",4,-2]], [["J",3,-2]], [["Z",3,-2]], [["O",4,-4]]]);
   } finally {await browser.close();}
 });
 
