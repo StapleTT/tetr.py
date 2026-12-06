@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO screen player
 // @namespace    tetr.py
-// @version      2.75
+// @version      2.80
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -28,7 +28,7 @@
     down: ["ArrowDown", "ArrowDown", 40]
   };
   // Shown in the panel; keep in step with @version above.
-  const VERSION = "2.75";
+  const VERSION = "2.80";
   const state = {running: false, message: "Screen player ready, ` starts", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
   let frame, geometry, panel, generation = 0, buffer = new Uint8Array(0);
   let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0, rival, rivalFound, rivalAt=-Infinity;
@@ -456,13 +456,14 @@
   const rotations=(kind,r)=>kind==="O" ? [] : "ISZ".includes(kind) ? [r ? ["ccw",0] : ["cw",1]] :
     [["cw",(r+1)%4],["ccw",(r+3)%4]];
   // Rows the piece falls, from the measured gravity, before the first key (the think delay,
-  // which planning runs inside, and two settling reads) and with each key after (about 65ms: tap delay, the held frame
-  // and the read that confirms it). Planning for a piece already on the stack while it is
-  // still in the air picks the wrong kicks. At very high gravity it reaches the stack at
-  // once and slides and turns along the surface.
+  // which planning runs inside, and two settling reads) and with each key after (the tap
+  // delay and the frame it is held; keys in the air are not waited on to show). Planning for
+  // a piece already on the stack while it is still in the air picks the wrong kicks. At very
+  // high gravity it reaches the stack at once and slides and turns along the surface.
   const falls=()=>{
     const g=state.gravity||0;
-    return {lead:g*(Math.max((human.think[0]+human.think[1])/2*pace(),state.planMs||0)/1000+.035),key:g*.065};
+    return {lead:g*(Math.max((human.think[0]+human.think[1])/2*pace(),state.planMs||0)/1000+.035),
+      key:g*((human.tap[0]+human.tap[1])/2*pace()/1000+.017)};
   };
   function search(board,kind,r0,x0,y0,fall=falls()) {
     // Every resting spot reachable with shifts, kicked rotations and soft drop, each with
@@ -534,49 +535,64 @@
     // while the rows are still being built, but never 0: a slot only paid for when nearly
     // done was never started (0.5 T-spin doubles per 100 pieces in self-play, against 5
     // quads). holes: the holes the slot is made of, not counted while a T is near.
-    const empty=(x,y)=>!occupied(board,x,y);
-    const gaps=(y,keep)=>{ let n=0; for (let c=0;c<10;c++) if (!(keep>>c & 1) && empty(c,y)) n++; return n; };
+    // Bit masks over whole rows find the few columns that can hold a slot (planning spent
+    // a fifth of its time here cell by cell); only those are looked at closely.
+    const gaps=(y,keep)=>bits(~board[y]&1023&~keep);
     let best={v:0,holes:0};
     const take=(missing,v,holes)=>{ v=missing ? Math.max(.1,.6-.03*missing) : v; if (v>best.v) best={v,holes}; };
     // Double: a T-shaped gap pointing down under one overhang, the arms resting on the row below.
-    for (let y=0;y<18;y++) for (let x=0;x<8;x++) {
-      if (board[y+1]>>x & 7 || board[y+2]>>x+1 & 1 || occupied(board,x+1,y)) continue;
-      if (!occupied(board,x,y+2) || !occupied(board,x+2,y+2) || occupied(board,x,y)===occupied(board,x+2,y)) continue;
-      take(gaps(y+1,7<<x)+gaps(y+2,2<<x),1,1);
+    for (let y=0;y<18;y++) {
+      const r0=board[y], r1=board[y+1], r2=board[y+2], e1=~r1&1023;
+      for (let m=e1&e1>>1&e1>>2&~(r2>>1)&r2&r2>>2&~(r0>>1)&(r0^r0>>2)&255;m;m&=m-1) {
+        const x=31-Math.clz32(m&-m);
+        take(gaps(y+1,7<<x)+gaps(y+2,2<<x),1,1);
+      }
     }
     // Triple: a stem three deep in column c with a notch to side s at the middle row under a
     // roof, and an overhang over the stem two rows above it. The T rests flat on the roof
     // under the overhang and the last SRS kick turns it down into the stem; without the
     // overhang an earlier kick fits and it stays up. Until the overhang is placed it counts
     // as one more cell missing, and the slot as one hole, under the roof.
-    for (let y=2;y<18;y++) for (let c=0;c<10;c++) for (const s of [1,-1]) {
-      if (!empty(c,y-1) || !empty(c,y) || !empty(c,y+1) || !empty(c,y+2) || !empty(c+s,y+1) ||
-        !empty(c+s,y-1) || !empty(c+s,y-2) || !empty(c+2*s,y-1) || empty(c+s,y) || empty(c+s,y+2)) continue;
-      const over=!empty(c,y-2);
-      take(gaps(y,1<<c)+gaps(y+1,1<<c|1<<c+s)+gaps(y+2,1<<c)+(over ? 0 : 1),1.5,over ? 5 : 1);
+    for (let y=2;y<18;y++) {
+      const up2=board[y-2], up=board[y-1], r0=board[y], r1=board[y+1], r2=board[y+2];
+      const stem=~(up|r0|r1|r2)&1023, above=up|up2;
+      const right=stem&~(r1>>1)&~(above>>1)&~(up>>2)&r0>>1&r2>>1&255;      // notch at c+1
+      const left=stem&~(r1<<1)&~(above<<1)&~(up<<2)&r0<<1&r2<<1&0x3fc;      // notch at c-1
+      for (let m=right|left;m;m&=m-1) {
+        const c=31-Math.clz32(m&-m), over=up2>>c&1;
+        for (const s of [1,-1]) if ((s>0 ? right : left)>>c&1)
+          take(gaps(y,1<<c)+gaps(y+1,1<<c|1<<c+s)+gaps(y+2,1<<c)+(over ? 0 : 1),1.5,over ? 5 : 1);
+      }
     }
     return best;
   }
+  // Set cells in a 10-column row, looked up.
+  const POP=Uint8Array.from({length:1024},(_,d)=>{ let n=0; for (;d;d&=d-1) n++; return n; });
+  const bits=d=>POP[d&1023];
+  const single=row=>{ const gap=1023^row; return gap && !(gap&gap-1); };
   function shape(board) {
-    const h=[]; let holes=0;
-    for (let c=0;c<10;c++) {
-      let top=20;
-      for (let y=0;y<20;y++) if (board[y]>>c & 1) top=Math.min(top,y); else if (top<20) holes++;
-      h.push(20-top);
+    // Row by row with bit masks (the hottest function in planning): a column's height is
+    // set by the first row it is filled in, and a hole is an empty cell under a filled one.
+    const h=[0,0,0,0,0,0,0,0,0,0]; let holes=0, seen=0;
+    for (let y=0;y<20;y++) {
+      const row=board[y];
+      for (let m=row&~seen;m;m&=m-1) h[31-Math.clz32(m&-m)]=20-y;
+      holes+=bits(seen&~row); seen|=row;
     }
     // The well is the one gap of the highest row in the run of one-gap rows from the
     // bottom: column 10 kept open for Tetrises, or the hole of the garbage batch on top,
     // which clears it fastest kept open and dug down. With column 10 always the well the
     // stack grew over garbage holes after spikes; with the bottom row's gap, over the top
     // batch's hole once batches from a 1v1 opponent came with different holes.
-    const single=row=>{ const gap=1023^row; return gap && !(gap&gap-1); };
     let t=20;
     while (t>0 && single(board[t-1])) t--;
     const w=t<20 ? 31-Math.clz32(1023^board[t]) : 9;
     let bump=0, ready=0;
     for (let c=1;c<10;c++) if (c!==w && c-1!==w) bump+=Math.abs(h[c]-h[c-1]);
     for (let y=t;y<20 && board[y]===(1023^1<<w);y++) ready++;
-    return {h,w,holes,bump,ready,max:Math.max(...h),sum:h.reduce((a,b,c)=>c===w ? a : a+b,0)};
+    let max=0, sum=0;
+    for (let c=0;c<10;c++) { if (h[c]>max) max=h[c]; if (c!==w) sum+=h[c]; }
+    return {h,w,holes,bump,ready,max,sum};
   }
   // Aggressive: column 10 is kept open for Tetrises, small clears are discouraged until
   // the stack gets high, and T-spins and all clears pay most. A T-spin double sends as much
@@ -648,8 +664,70 @@
   // first, then 2, then 1 and 1. In 1v1 self-play, against 3 pieces with 4 kept at each step:
   // 83 of 128 won, attack/piece .44 to .52, T-spins 1.1 to 3.5 per 100 pieces, at 80ms a
   // piece in node against 53ms (inside 1v1's think delay, about 80ms). Keeping 4,3,2,1 took
-  // 160ms; 3,2,2,1 played the same at 93ms.
+  // 160ms; 3,2,2,1 played the same at 93ms. (Times before shape() and tslot() used row
+  // masks, which cut planning to a third: 26ms a piece.)
   const BEAM=[4,2,1,1], DEPTH=5;
+  // Openers for the first bag of a 1v1 round, from the Hard Drop wiki, and their mirrors.
+  // TKI-3: L, Z, S, O and I build a T-spin double slot (the I before the Z); the J goes on
+  // top of the O and S, the T waits in hold. Each piece has one place (rotation and position),
+  // taken from the diagram. Placing them is all the opener does; the T-spin after it is the
+  // usual planning. Steering by a bonus for cells that fit instead, the planner wandered off
+  // the shape within a few pieces.
+  // ponytail: the Perfect Clear Opener was dropped: its setup was built, but the clear needs
+  // tucks and spins for pieces the look-ahead only hard drops, and it never came.
+  const BOOK=[[["L..ZZ.S...","L...ZZSSOO","LL.IIIISOO"],true]]
+    .flatMap(([rows,j])=>[[rows,j,false],[rows,j,true]]).map(([rows,j,mirror])=>{
+      const top=20-rows.length, cells=Array(20).fill(0), groups={}, targets=new Map();
+      rows.forEach((row,i)=>[...row].forEach((ch,x)=>{
+        if (ch===".") return;
+        const c=mirror ? 9-x : x;
+        cells[top+i]|=1<<c; (groups[ch]||=[]).push([c,top+i]);
+      }));
+      for (const [k,group] of Object.entries(groups)) for (const rot of k==="O" ? [0] : "ISZ".includes(k) ? [0,1] : [0,1,2,3]) {
+        const box=boxes[k][rot], bx=Math.min(...group.map(p=>p[0]))-Math.min(...box.map(p=>p[0])),
+          by=Math.min(...group.map(p=>p[1]))-Math.min(...box.map(p=>p[1]));
+        if (box.every(([a,b])=>group.some(([x,y])=>x===bx+a && y===by+b))) { targets.set(k,{key:rot+","+bx+","+by,cells:box.map(([a,b])=>[bx+a,by+b])}); break; }
+      }
+      // Where TKI's J may go: on the O and S side, above the setup.
+      const side=mirror ? [15,7] : [960,896], jcells=Array(20).fill(0);
+      if (j) for (let y=0;y<=top;y++) jcells[y]=y<top ? side[0] : side[1];
+      return {targets,cells,jcells,j};
+    });
+  const spot=p=>p.r+","+p.x+","+p.y;
+  const done=(board,t)=>t.cells.every(([x,y])=>board[y]>>x & 1);
+  const inJ=(b,p)=>boxes.J[p.r].every(([a,c])=>b.jcells[p.y+c]>>p.x+a & 1);
+  // How many of a book's pieces the known pieces place, with hold, before it gets stuck.
+  function rehearse(b,s) {
+    let board=s.board, hold=s.hold||"", held=false, placed=0, i=0;
+    const seq=[s.active.kind,...(s.queue||"")], left=new Map([...b.targets].filter(([,t])=>!done(board,t)));
+    let cur=seq[i++];
+    const at=k=>{ const t=left.get(k); return t && search(board,k,0,3,-2).find(p=>spot(p)===t.key); };
+    const onTop=()=>b.j && search(board,"J",0,3,-2).find(p=>inJ(b,p));
+    while (cur && left.size) {
+      let p;
+      if ((p=at(cur))) { board=land(board,cur,p).next; left.delete(cur); placed++; cur=seq[i++]; held=false; }
+      else if (cur==="J" && (p=onTop())) { board=land(board,"J",p).next; cur=seq[i++]; held=false; }
+      else if (hold && !held && (p=at(hold))) { board=land(board,hold,p).next; left.delete(hold); placed++; hold=cur; cur=seq[i++]; }
+      else if (hold==="J" && !held && (p=onTop())) { board=land(board,"J",p).next; hold=cur; cur=seq[i++]; }
+      else if (!hold) { hold=cur; cur=seq[i++]; held=true; }
+      else break;
+    }
+    return left.size ? placed : 99;
+  }
+  // The book being played this round (an index into BOOK, -1 for none): chosen on an empty
+  // board as the one the known pieces get furthest with, given up at garbage or a board off it.
+  function opening(s) {
+    if (!state.versus) return null;
+    if (s.board.every(row=>!row)) {
+      const tries=BOOK.map(b=>rehearse(b,s)), best=Math.max(...tries);
+      state.book=best>=2 ? tries.indexOf(best) : -1;
+    }
+    const b=BOOK[state.book];
+    if (!b || s.incoming || s.board.some((row,y)=>row&~(b.cells[y]|b.jcells[y]))) { state.book=-1; return null; }
+    const left=new Map([...b.targets].filter(([,t])=>!done(s.board,t)));
+    if (!left.size) { state.book=-1; return null; }
+    return {b,left};
+  }
   function* plan(s) {
     // Garbage that is due (red) rises on the next placement that clears nothing, up to 8
     // lines at a time. A clear only holds it back, so only the lines its attack cancels
@@ -699,6 +777,18 @@
     if (!state.held && other && other!==kind)
       consider(other,search(s.board,other,0,3,-2+(s.floor||0)),s.hold ? q.slice(0,depth) : q.slice(1,depth+1),true);
     options.sort((a,b)=>b.v-a.v);
+    // While an opener is being built: the piece in play to its place, or the held one, or
+    // into hold; TKI's J on top of its O and S. Anything else ends the opener.
+    const book=opening(s);
+    if (book) {
+      const hit=o=>book.left.get(o.kind)?.key===spot(o.p);
+      const onTop=o=>book.b.j && o.kind==="J" && inJ(book.b,o.p);
+      const pick=options.find(o=>!o.hold && hit(o)) || options.find(o=>!o.hold && onTop(o)) ||
+        options.find(o=>o.hold && hit(o)) || options.find(o=>o.hold && onTop(o)) ||
+        (!s.hold && !state.held && options.find(o=>o.hold));
+      if (pick) return pick;
+      state.book=-1;
+    }
     // Look-ahead (BEAM, DEPTH) for the 8 front runners. With one piece, a stack ready for a
     // Tetris gave up on it (capping its well with a single) while the I was two pieces away.
     // 8 front runners won 70 of 128 self-play games against 12, at two thirds of the time.
@@ -775,7 +865,10 @@
   // Against a 1v1 opponent speed is attack: there delays are cut to 20%. Full ones gave 1.46
   // pieces/s, halved 1.56-1.59, 30% 1.73-2.2, against opponents' 1.66-2.10; the frames each
   // key waits to be seen on screen, and planning, are most of what is left.
-  const pace=()=>panic() ? 0 : Math.max(.1,Math.min(1,(3/(state.gravity||0))**2))*Math.exp(state.tempo||0)*
+  // Quick Play plays 1.5x as fast throughout, and twice as fast on the first floors
+  // (delays at most half length).
+  const fallPace=()=>{ const c=Math.max(.1,Math.min(1,(3/(state.gravity||0))**2)); return state.versus ? c : Math.min(.5,c/1.5); };
+  const pace=()=>panic() ? 0 : fallPace()*Math.exp(state.tempo||0)*
     Math.max(.5,Math.min(1,1.5-(state.height||0)/12))*(state.versus ? .2 : 1);
   // spent: ms already gone on the way (planning), taken off the delay.
   const wait=(normal,burst,extra=0,spent=0)=>sleep(Math.max(0,(between(state.burst>0 ? burst : normal)+extra)*pace()-spent));
@@ -823,7 +916,6 @@
     if (was && !rose) {
       // What went wrong, for the panel: cells off (+ read but not planned, - planned but not
       // read), the rows (from the bottom) and the move.
-      const bits=d=>{ let n=0; for (;d;d&=d-1) n++; return n; };
       const more=s.board.reduce((n,row,y)=>n+bits(row&~was[y]),0), less=s.board.reduce((n,row,y)=>n+bits(was[y]&~row),0);
       const rows=s.board.flatMap((row,y)=>row!==was[y] ? [20-y] : []);
       // In a 1v1 match one turn in ten read a single cell off the plan, low in the stack, after
@@ -910,6 +1002,13 @@
       } else {
         await wait(human.tap,human.burstTap);
         await tap(step.move,run);
+        // In the air, shifts go back to back and only the last of a run is waited on to show
+        // (waiting on each, a frame or two apiece, was most of a piece's time). Turns are
+        // always waited on, as is every key on the stack: a kick other than the one planned
+        // sent the shifts after it the wrong way. A shift that did not take shows as the wrong
+        // spot at the end of the run, and the piece is replanned from where it is.
+        const next=steps[i+1];
+        if (!grounded && "leftright".includes(step.move) && next && next.move!=="down") continue;
         // Gravity moves the piece while it travels; once grounded the row must match too.
         // A key shows within a frame or two; anything else is replanned from where the
         // piece really is instead of waiting while it falls and locks.

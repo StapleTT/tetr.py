@@ -219,7 +219,8 @@ test("tempo wanders in spells, and never stays slow while garbage is coming", ()
   const paces = [];
   for (let i = 0; i < 2000; i++) { bot.drift(0); paces.push(bot.pace()); }
   const lo = Math.min(...paces), hi = Math.max(...paces);
-  assert.ok(lo >= .1 * Math.exp(-.9) && hi <= .1 * Math.exp(.9), `${lo} ${hi}`);
+  const floor = .1 / 1.5;  // Quick Play's floor
+  assert.ok(lo >= floor * Math.exp(-.9) - 1e-12 && hi <= floor * Math.exp(.9) + 1e-12, `${lo} ${hi}`);
   assert.ok(hi / lo > 2.5, `${lo} ${hi}`);
   // Spells: neighbouring pieces are closer in pace than pieces far apart.
   const gap = k => paces.slice(k).reduce((sum, p, i) => sum + Math.abs(p - paces[i]), 0) / (paces.length - k);
@@ -232,9 +233,9 @@ test("a tall stack is played faster", () => {
   const bot = planner();
   bot.state.gravity = 1;
   const at = height => { bot.state.height = height; return bot.pace(); };
-  assert.equal(at(4), 1);
-  assert.equal(at(9), .75);
-  assert.equal(at(13), .5);
+  assert.equal(at(4), .5);
+  assert.equal(at(9), .375);
+  assert.equal(at(13), .25);
   assert.equal(at(14), 0);  // almost full: pure speed
   bot.state.versus = true;
   assert.ok(Math.abs(at(4)-.2) < 1e-9);  // 1v1: cut to 20%
@@ -252,15 +253,15 @@ test("movement speeds up with measured gravity", () => {
     }
   };
   const bot = planner();
-  assert.equal(bot.pace(), 1);
-  // First floor: a row every 350ms keeps full human delays.
+  assert.equal(bot.pace(), .5);  // Quick Play starts at twice the speed
+  // First floor: a row every 350ms keeps those delays.
   watch(bot, 1000 / 350, 6, 600);
   assert.ok(Math.abs(bot.state.gravity - 2.86) < .4, String(bot.state.gravity));
-  assert.equal(bot.pace(), 1);
-  // Two rows a frame later on: delays shrink to the floor of 10%.
+  assert.equal(bot.pace(), .5);
+  // Two rows a frame later on: delays shrink to the floor of 10%, and Quick Play's 1.5x.
   watch(bot, 117, 6, 600, 10000);
   assert.ok(bot.state.gravity > 60, String(bot.state.gravity));
-  assert.equal(bot.pace(), .1);
+  assert.ok(Math.abs(bot.pace()-.1/1.5) < 1e-9, String(bot.pace()));
   // A slow floor where each piece is watched for under a row still reads true.
   const slow = planner();
   watch(slow, 1, 20, 300);
@@ -272,4 +273,23 @@ test("movement speeds up with measured gravity", () => {
   kick.fall({board: board([]), active: {...spawn("T"), y: 2}}, 9000);
   kick.fall({board: board([]), active: {...spawn("T"), rot: 1, y: 4}}, 9017);
   assert.equal(kick.state.gravity, 3);
+});
+
+test("in 1v1 the TKI-3 opener is built from the first bag and its T-spin double taken", () => {
+  const bot = planner();
+  Object.assign(bot.state, {versus: true, gravity: 1});
+  const seq = [..."LIZOSJTIJLOSTZ"];
+  let b = Array(20).fill(0), hold = "", i = 0, active = seq[i++], spin = null;
+  for (let n = 0; n < 7 && !spin; n++) {
+    bot.state.held = false;
+    const o = bot.decide({board: b, active: spawn(active), hold, queue: seq.slice(i, i + 5).join(""), incoming: 0, ready: 0});
+    if (o.hold) { if (hold) [hold, active] = [active, hold]; else { hold = active; active = seq[i++]; } }
+    const l = bot.land(b, o.kind, o.p);
+    b = l.next;
+    bot.state.combo = l.lines ? bot.state.combo + 1 : -1;
+    if (l.spin && l.lines === 2) spin = n + 1;
+    active = seq[i++];
+  }
+  // L, I, Z, O and S go to their places and the J on top; the T comes seventh into the slot.
+  assert.equal(spin, 7);
 });
