@@ -39,6 +39,184 @@ test("recognizes white and orange WebGL board borders", async () => {
   } finally {await browser.close();}
 });
 
+test("a piece above the board is read under the spawn warning's red crosses", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const reading = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      const read = piece => {
+        rect(0,0,350,330,0,0,0);
+        rect(100,49,122,242,1,1,1);
+        rect(101,50,120,240,0,0,0);
+        // Stack a row short of the top, so the warning shows.
+        for (let row=1;row<20;row++) for (let col=0;col<10;col++) if (col!==9) rect(101+12*col,50+12*row,11,11,.28,.28,.28);
+        for (const [col,row,c] of piece) {
+          if (c!=="cross") { rect(101+12*col,50+12*row,11,11,...c); continue; }
+          // A real cross: red arms through the five probes, background between them.
+          for (const [dx,dy] of [[.3,.3],[.7,.3],[.5,.5],[.3,.7],[.7,.7]])
+            rect(Math.floor(100+(col+dx)*12.1)-1,Math.floor(48+(row+dy)*12.1)-1,3,3,1,.25,.25);
+        }
+        tetrScreenBot.observe();
+        return tetrScreenBot.debug().candidates.map(c=>[c.kind,c.x,c.y]);
+      };
+      const O=[1,1,0], J=[0,0,1], X=[1,.25,.25];
+      // An O whose top half is crossed out, one more cross beside it; a J with its corner crossed.
+      // A Z (the crosses' red) with two crosses beside its top row.
+      const Z=[1,.25,.25];
+      return [read([[4,-1,O],[5,-1,O],[3,-2,X],[4,-2,X],[5,-2,X]]), read([[3,-1,J],[4,-1,J],[5,-1,J],[3,-2,X],[4,-2,X]]),
+        read([[3,-2,Z],[4,-2,Z],[4,-1,Z],[5,-1,Z],[5,-2,"cross"],[6,-2,"cross"]])];
+    });
+    assert.deepEqual(reading, [[["O",4,-2]], [["J",3,-2]], [["Z",3,-2]]]);
+  } finally {await browser.close();}
+});
+
+test("a garbage cell under attack particles of several colours still reads filled", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const rows = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      rect(0,0,350,330,0,0,0);
+      rect(100,49,122,242,1,1,1);
+      rect(101,50,120,240,0,0,0);
+      for (let row=17;row<20;row++) for (let col=0;col<9;col++) rect(101+12*col,50+12*row,11,11,.28,.28,.28);
+      for (const [col,row] of [[4,1],[5,1],[4,2],[5,2]]) rect(101+12*col,50+12*row,11,11,1,1,0);
+      // Three small particles (purple, blue, green) on three of the five probes of column 3, row 18.
+      for (const [dx,dy,c] of [[.3,.3,[.7,0,.7]],[.7,.3,[0,0,1]],[.5,.5,[0,1,0]]])
+        rect(Math.floor(100+(3+dx)*12.1)-1,Math.floor(48+(18+dy)*12.1)-1,3,3,...c);
+      return tetrScreenBot.observe().board.slice(17);
+    });
+    assert.deepEqual(rows,[511,511,511]);
+  } finally {await browser.close();}
+});
+
+test("the yellow danger sign over the board's left edge does not fill a row", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const rows = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      const draw = sign => {
+        rect(0,0,350,330,0,0,0);
+        rect(100,49,122,242,1,1,1);
+        rect(101,50,120,240,0,0,0);
+        // Garbage with its hole in column 1, under a bright yellow sign from left of the board.
+        for (let row=17;row<20;row++) for (let col=1;col<10;col++) rect(101+12*col,50+12*row,11,11,.28,.28,.28);
+        for (const [col,row] of [[4,1],[5,1],[4,2],[5,2]]) rect(101+12*col,50+12*row,11,11,1,1,0);
+        if (sign) rect(88,50+12*17,32,24,1,.85,0);
+        return tetrScreenBot.observe();
+      };
+      draw(false);
+      return draw(true)?.board.slice(17);
+    });
+    // Columns 1-2 under the sign, and in the row next to it (its tips), read as planned:
+    // with no plan, empty. Before, column 1 read as an O and the rows as full.
+    assert.deepEqual(rows,[1020,1020,1020]);
+  } finally {await browser.close();}
+});
+
+test("of two boards the same size the left one is read (1v1), even when the right one dips lower", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const reading = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      rect(0,0,350,330,0,0,0);
+      // Ours with an O; the opponent's three pixels lower with a T.
+      for (const [x,dy,piece,c] of [[20,0,[[4,1],[5,1],[4,2],[5,2]],[1,1,0]],[190,3,[[4,1],[3,2],[4,2],[5,2]],[.8,0,.75]]]) {
+        rect(x,49+dy,122,242,1,1,1);
+        rect(x+1,50+dy,120,240,0,0,0);
+        for (const [col,row] of piece) rect(x+1+12*col,50+dy+12*row,11,11,...c);
+      }
+      // Anti-aliasing: our right border two pixels wide just above the bottom, where edges are measured.
+      rect(140,280,1,10,1,1,1);
+      // The opponent has three garbage rows and two lines due in the meter left of its board.
+      rect(191,53+12*17,120,35,.28,.28,.28);
+      rect(184,53+12*18,4,24,.5,0,0);
+      tetrScreenBot.observe();
+      return {...tetrScreenBot.debug(), versus: tetrScreenBot.state.versus, rival: tetrScreenBot.state.rival};
+    });
+    assert.equal(reading?.geometry.x, 20);
+    assert.equal(reading.candidates[0]?.kind, "O");
+    assert.equal(reading.versus, true);
+    assert.deepEqual(reading.rival, {height: 3, incoming: 2, ready: 2});
+  } finally {await browser.close();}
+});
+
+test("after a results screen the next game's board is found again, even a smaller one elsewhere", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const geometry = await page.evaluate(()=>{
+      let now = 0;
+      performance.now = () => now;
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      const board = (x,y,cell) => {
+        rect(0,0,350,330,0,0,0);
+        rect(x-1,y-1,10*cell+2,20*cell+2,1,1,1);
+        rect(x,y,10*cell,20*cell,0,0,0);
+        for (const [col,row] of [[4,1],[5,1],[4,2],[5,2]]) rect(x+cell*col,y+cell*row,cell-1,cell-1,1,1,0);
+      };
+      board(100,50,12);
+      tetrScreenBot.observe();
+      tetrScreenBot.state.b2b = 3;
+      // Results screen: no board for five seconds.
+      rect(0,0,350,330,0,0,0);
+      for (; now < 5000; now += 100) tetrScreenBot.observe();
+      board(30,60,10);
+      for (; now < 7000; now += 100) tetrScreenBot.observe();
+      return [tetrScreenBot.debug().geometry, tetrScreenBot.state.b2b];
+    });
+    assert.deepEqual(geometry, [{x:29,right:130,bottom:260,cell:10.1}, 0]);
+  } finally {await browser.close();}
+});
+
 test("a bumped board is read where it settles, not on the name plate frame below it", async () => {
   const browser = await chromium.launch({
     ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
@@ -102,14 +280,138 @@ test("reads Quick Play: orange frame around hold and queue, red wall above the b
       // still on their way (yellow).
       rect(96,Math.round(290-3*12.1),6,36,.34,.055,.02);
       rect(96,Math.round(290-5*12.1),6,23,.31,.27,.04);
+      // A cancel flashes the bottom cell cyan: the lines above it still count.
+      rect(96,Math.round(290-12.1),6,12,0,1,.8);
       const first = tetrScreenBot.observe();
       // A frame colour the reader does not know keeps the board it already found.
       rect(20,49,83,256,.5,.2,.9); rect(223,49,69,256,.5,.2,.9); rect(103,290,120,15,.5,.2,.9);
       return tetrScreenBot.observe()?.active.kind===first?.active.kind && first;
     });
     assert.deepEqual(reading?.active && [reading.active.kind,reading.active.y,reading.hold,reading.queue,reading.incoming,reading.ready],
-      ["T",-2,"","IO",5,3]);
+      ["T",-2,"","IO",4,2]);
     assert.ok(reading.board.every(row=>!row));
+  } finally {await browser.close();}
+});
+
+test("a predicted stack that garbage pushed up does not turn a locked piece into the one in play", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const reads = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      const tile=(col,row,c)=>rect(Math.round(103+12.1*col),Math.round(48+12.1*row),11,11,...c);
+      rect(0,0,350,330,.45,.18,.16);
+      rect(20,49,272,256,.675,.46,.365);
+      rect(103,50,120,240,0,0,0);
+      rect(24,63,62,33,0,0,0);
+      rect(229,63,60,177,0,0,0);
+      const row=bits=>bits.split("").map(c=>c==="#" ? 1 : 0);
+      // Two garbage rows rose under a locked T; the next piece is still hidden in its spawn delay.
+      for (const [y,bits] of [[18,"#.########"],[19,".#########"]]) row(bits).forEach((b,x)=>b && tile(x,y,[.3,.3,.3]));
+      for (const [a,b] of [[1,16],[0,17],[1,17],[2,17]]) tile(a,b,[.8,0,.75]);
+      tetrScreenBot.observe();
+      // The stack as predicted before the garbage: the T two rows lower.
+      const predicted=Array(20).fill(0); predicted[18]=0b10; predicted[19]=0b111;
+      return [tetrScreenBot.observe()?.active.kind ?? null, tetrScreenBot.observe(predicted)?.active.kind ?? null];
+    });
+    assert.deepEqual(reads, [null, null]);
+  } finally {await browser.close();}
+});
+
+test("fatigue's permanent lines are read as a raised floor, not as an empty row", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" width="350" height="330"></canvas>');
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const s = await page.evaluate(()=>{
+      const canvas = document.querySelector("#pixi"), gl = canvas.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      function rect(x,y,w,h,r,g,b) {
+        gl.scissor(x,canvas.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      const tile=(col,row,c)=>rect(Math.round(103+12.1*col),Math.round(48+12.1*row),11,11,...c);
+      rect(0,0,350,330,.45,.18,.16);
+      rect(20,49,272,256,.675,.46,.365);
+      rect(103,50,120,240,0,0,0);
+      rect(24,63,62,33,0,0,0);
+      rect(229,63,60,177,0,0,0);
+      // Two permanent lines, a garbage row with its hole in column 6, and an O falling.
+      for (let x=0;x<10;x++) { tile(x,19,[.13,.13,.13]); tile(x,18,[.13,.13,.13]); if (x!==6) tile(x,17,[.28,.28,.28]); }
+      for (const [a,b] of [[4,5],[5,5],[4,6],[5,6]]) tile(a,b,[.9,.8,.2]);
+      return tetrScreenBot.observe();
+    });
+    assert.equal(s.floor, 2);
+    assert.equal(s.active.kind, "O");
+    assert.equal(s.active.y, 7);
+    assert.deepEqual(s.board.slice(18), [0, 0b1110111111]);
+  } finally {await browser.close();}
+});
+
+test("soft drop is let go when garbage rising under the stack leaves the planned row out of reach", async () => {
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"}),
+    args:["--enable-unsafe-swiftshader"]
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<canvas id="pixi" tabindex="0" width="350" height="330"></canvas>');
+    await page.addInitScript(() => { Math.random = () => 0.99; });
+    await page.addScriptTag({content:"Math.random = () => 0.99;"});
+    await page.addScriptTag({path:fileURLToPath(new URL("screen.user.js",import.meta.url))});
+    const held = await page.evaluate(async ()=>{
+      const c=document.querySelector("#pixi"), gl=c.getContext("webgl");
+      gl.enable(gl.SCISSOR_TEST);
+      const rect=(x,y,w,h,r,g,b)=>{ gl.scissor(x,c.height-y-h,w,h); gl.clearColor(r,g,b,1); gl.clear(gl.COLOR_BUFFER_BIT); };
+      // An overhang over column 2: the best place for the O is tucked under it, which takes a
+      // soft drop and a shift. Garbage rises as soon as down is pressed.
+      const rows=["..........","..........","..........","..........","..........","..........","..........",
+        "..........","..........","..........","..........","..........","..........","..........","..........",
+        "..........","##........","#...######","#...######","#########."];
+      const stack=rows.map(r=>[...r].map(ch=>ch==="#"?"G":""));
+      let x=4,y=0,down=-1,frames=0,rose=false;
+      (function count(){ frames++; requestAnimationFrame(count); })();
+      const fits=(xx,yy)=>[[0,0],[1,0],[0,1],[1,1]].every(([a,b])=>xx+a>=0 && xx+a<10 && yy+b<20 && !stack[yy+b][xx+a]);
+      const draw=()=>{
+        rect(0,0,350,330,0,0,0); rect(100,49,122,242,1,1,1); rect(101,50,120,240,0,0,0);
+        const tile=(xx,yy,col)=>rect(101+12*xx,50+12*yy,11,11,...col);
+        stack.forEach((row,yy)=>row.forEach((k,xx)=>{ if (k) tile(xx,yy,[.6,.6,.6]); }));
+        for (const [a,b] of [[0,0],[1,0],[0,1],[1,1]]) tile(x+a,y+b,[1,1,0]);
+        for (let i=0;i<3;i++) for (const [a,b] of [[0,0],[1,0],[0,1],[1,1]]) tile(11+a,2+i*3+b,[1,1,0]);
+      };
+      window.result=null;
+      for (const type of ["keydown","keyup"]) c.addEventListener(type,e=>{
+        if (e.code==="ArrowDown" && type==="keydown") {
+          down=frames;
+          if (!rose) { rose=true; stack.shift(); const g=Array(10).fill("G"); g[9]=""; stack.push(g); }
+          while (fits(x,y+1)) y++;
+        }
+        if (e.code==="ArrowDown" && type==="keyup") window.result=frames-down;
+        if (type!=="keydown") return;
+        if (e.code==="ArrowLeft" && fits(x-1,y)) x--;
+        if (e.code==="ArrowRight" && fits(x+1,y)) x++;
+        draw();
+      });
+      draw(); c.focus();
+      tetrScreenBot.start();
+      for (let i=0;i<300 && window.result===null;i++) await new Promise(r=>setTimeout(r,20));
+      tetrScreenBot.stop();
+      return window.result;
+    });
+    // Before, down stayed held for 600 frames (10 s) waiting for a row the piece could not reach.
+    assert.ok(held!==null && held<30, String(held));
   } finally {await browser.close();}
 });
 
@@ -191,8 +493,8 @@ test("document-start WebGL capture, fixed default bindings and verified keyboard
       draw(); c.focus();
     });
     await page.keyboard.press("F9");
-    assert.match(await page.locator("output").innerText(), /ready - F8 starts/);
-    await page.keyboard.press("F8");
+    assert.match(await page.locator("output").innerText(), /^v[\d.]+ Screen player ready, ` starts/);
+    await page.keyboard.press("Backquote");
     await page.waitForFunction(()=>tetrScreenBot.state.turns>=2 || !tetrScreenBot.state.running);
     const {state,events}=await page.evaluate(()=>{
       tetrScreenBot.stop(tetrScreenBot.state.message);

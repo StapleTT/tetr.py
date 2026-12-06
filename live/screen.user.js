@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO screen player
 // @namespace    tetr.py
-// @version      2.37
+// @version      2.75
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -27,9 +27,11 @@
     hold: ["c", "KeyC", 67], drop: [" ", "Space", 32],
     down: ["ArrowDown", "ArrowDown", 40]
   };
-  const state = {running: false, message: "Screen player ready - F8 starts", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
+  // Shown in the panel; keep in step with @version above.
+  const VERSION = "2.75";
+  const state = {running: false, message: "Screen player ready, ` starts", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
   let frame, geometry, panel, generation = 0, buffer = new Uint8Array(0);
-  let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0;
+  let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0, rival, rivalFound, rivalAt=-Infinity;
   // The panel also shows what the bot is doing right now, so a screen recording shows
   // where it spends its time.
   let doing = "";
@@ -40,7 +42,7 @@
       panel.style.cssText = "position:fixed;bottom:4px;left:4px;z-index:2147483647;background:#171717;color:white;padding:4px;font:13px sans-serif;pointer-events:none";
       document.documentElement.append(panel);
     }
-    panel.textContent = value + (doing ? " · " + doing : "");
+    panel.textContent = "v" + VERSION + " " + value + (doing ? " · " + doing : "");
   }
   const phase = now => message(state.message, now);
   if (document.body) message(state.message);
@@ -81,8 +83,11 @@
     const clear = y => samples.filter(n => !edge(g.x+n*10*g.cell,y)).length >= 2;
     // The uprights must reach the bottom edge: Quick Play flashes orange bars just under
     // the board that would otherwise pass as its bottom.
-    return [3,...[.12,.45,.78,.95].map(n => n*20*g.cell)].every(d => edge(g.x,g.bottom-d) &&
-      edge(g.right,g.bottom-d)) && samples.every(n => edge(g.x+n*10*g.cell,g.bottom)) &&
+    // An upright may sit a pixel outside the edge found: anti-aliasing widened one border to
+    // two pixels just above the bottom, where edges are measured, and in 1v1 our board then
+    // failed and the opponent's was read.
+    return [3,...[.12,.45,.78,.95].map(n => n*20*g.cell)].every(d => (edge(g.x,g.bottom-d) || edge(g.x-1,g.bottom-d)) &&
+      (edge(g.right,g.bottom-d) || edge(g.right+1,g.bottom-d))) && samples.every(n => edge(g.x+n*10*g.cell,g.bottom)) &&
       (color === "orange" ? clear(g.bottom-3) && clear(g.bottom-10*g.cell) :
         samples.every(n => !edge(g.x+n*10*g.cell,g.bottom-3)) && !edge(g.x+5*g.cell,g.bottom-10*g.cell));
   }
@@ -90,9 +95,9 @@
     // A bottom border joins two upright borders. The garbage meter sits beside the board
     // (right in solo, left in versus) and the bottom border runs under it, so every
     // upright crossing the run is tried as either side. Geometry uses inner edges.
-    // The largest board wins; on a tie the first found, the leftmost, which is the
-    // player's own board in 1v1.
-    let best;
+    // The largest board wins; on a tie the leftmost, which is the player's own board in 1v1.
+    // A board the same size to its right is the opponent's.
+    let best; const boards=[];
     for (let y = frame.height-1; y >= 8; y--) {
       // Runs of 40+ are wanted, so sampling every 20px cannot miss one. A border pixel
       // has board interior just above it.
@@ -113,7 +118,9 @@
         }
         for (const left of lefts) for (const right of rights) {
           const cell = (right-left)/10;
-          if (right-left < 40 || cell < (best?.cell ?? 0)+.5 || y < cell*20-5) continue;
+          // Rows are scanned from the bottom, so without the x test the lowest of two equal
+          // boards won: in 1v1 the opponent's board, dipping a few pixels on each hard drop.
+          if (right-left < 40 || y < cell*20-5 || best && cell < best.cell-.5) continue;
           let bottom = y;
           while (borderColor(left+cell/2,bottom-1) === color) bottom--;
           const g = {x:left, right, bottom, cell};
@@ -122,10 +129,13 @@
           const upright = c => [.12,.45,.78].filter(n => borderColor(c,bottom-n*20*cell) === color).length >= 2;
           let inside = false;
           for (let d = 2; d < 1.5*cell && !inside; d++) inside = upright(left+d) || upright(right-d);
-          if (!inside && valid(g, color)) best = g;
+          if (inside || !valid(g, color)) continue;
+          boards.push(g);
+          if (!best || cell >= best.cell+.5 || left < best.x) best = g;
         }
       }
     }
+    rivalFound = best && boards.find(g => Math.abs(g.cell-best.cell) < .5 && g.x > best.right);
     return best;
   }
   function track(g) {
@@ -173,25 +183,38 @@
     flush();
     return result.filter(Boolean).slice(0,limit).join("");
   }
+  // TETR.IO's danger sign, a bright yellow diamond with a dark outline, sits on the board's
+  // left edge from the garbage meter over columns 1-2, a few rows high. Its yellow is the O's
+  // (hue 51), so under it empty cells read as an O and a row read full: the bot waited on a
+  // "line clear" with a piece at the top until it died. Its outline passed for meter yellow
+  // and the incoming count jumped between 2 and 19. The meter's own yellow is dim (under 170).
+  const sign=(g,y)=>[.3,.45,.6,.75].some(d=>[-.6,0,.6].some(dy=>{
+    const p=pixel(g.x-d*g.cell,y+dy*g.cell);
+    return Math.max(...p)>200 && colour(p)==="O";
+  }));
   function garbage(g) {
     // Incoming garbage fills the meter from the bottom, one cell per line: yellow while on
     // its way, red once due. Its interior spans .15-.85 cells left of the board (the bar on
     // the right in solo is Zen's level). Both colours are dim (brightest channel 75-145) and
     // saturated (.85+); frames and the danger flash are brighter, the brick wall greyer.
     // Red ("Z" hue) sits under yellow ("O" hue): incoming counts both, ready only the red.
+    // In 1v1 the meter pulses up to 250 as garbage comes due, and nothing else bright sits
+    // there: capped at 170, a 15-line spike read as 0-15 from frame to frame.
     const meter=(x,y)=>{
       const p=pixel(x,y);
-      return Math.max(...p)<=170 && colour(p,.8,50);
+      return (state.versus || Math.max(...p)<=170) && colour(p,.8,50);
     };
-    let top=0, due=0;
-    for (let row=.125; row<20 && row-top<=.75; row+=.25) for (const d of [.3,.45,.6]) {
+    // Cells are counted, not scanned up to the first gap: a cancel flashes the bottom cell
+    // cyan, and rising garbage drains the meter from the bottom while the rest waits above.
+    let lines=0, due=0;
+    for (let row=.125; row<20; row+=.25) for (const d of [.3,.45,.6]) {
+      if (sign(g,g.bottom-row*g.cell)) break;
       const k=meter(g.x-d*g.cell,g.bottom-row*g.cell);
       if (k!=="Z" && k!=="O") continue;
-      top=row;
-      if (k==="Z" && row-due<=.75) due=row;
+      lines+=.25; if (k==="Z") due+=.25;
       break;
     }
-    return {incoming:Math.round(top),ready:Math.round(due)};
+    return {incoming:Math.round(lines),ready:Math.round(due)};
   }
   // SRS rotation boxes: cells for states 0, R, 2, L with y running down.
   const boxes = {
@@ -222,7 +245,7 @@
     corner[kind] = boxes[kind].map(c=>[Math.min(...c.map(p=>p[0])),Math.min(...c.map(p=>p[1]))]);
   }
   function observe(locked) {
-    readingIssue = "Game canvas unavailable. Start a game and press F8.";
+    readingIssue = "Game canvas unavailable. Start a game and press `.";
     const source = document.querySelector("canvas#pixi, #pixi canvas"), gl = source && contexts.get(source);
     if (!gl || gl.isContextLost()) return null;
     const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
@@ -255,36 +278,77 @@
       // is never dropped: a scan cannot find it again under such a frame.
       if (valid(geometry)) lostSince=0;
       else lostSince ||= now;
+      // No frame and no piece for 3 seconds is a results screen or lobby, not a frame colour
+      // the reader does not know (pieces still read there). The next game starts fresh: its
+      // board can sit elsewhere or be smaller, which a rescan never took over from the old one,
+      // and combo, back-to-back, hold and gravity belong to the game that ended.
+      if (lostSince && pieceless && now-lostSince>3000 && now-pieceless>3000) {
+        geometry=home=rival=null; lostSince=pieceless=0;
+        Object.assign(state,{combo:-1,b2b:0,predicted:null,expect:false,held:false,gravity:0,rows:0,watched:0,versus:false,rival:null});
+      }
     }
     // A full scan costs several frames, so it runs at most once a second, and only with no
-    // board, a lost one, or one that has shown no piece for a second. Spectated mini boards
+    // board, or a lost one or one that has shown no piece for a second. A lost frame with
+    // pieces still read is the danger warning flashing (red, then colours the reader does not
+    // know) under a full stack or heavy garbage: rescanning there every second stalled the
+    // bot just when every frame counted, and the board had not moved. Spectated mini boards
     // show before our own, so a larger board replaces the current one. One the same size
     // only replaces a board that shows no piece: background art (framed paintings) can
     // pass for a board while the real frame is a colour the reader does not know.
-    if ((!geometry || lostSince || pieceless && now-pieceless>1000) && now-lastScan>=1000) {
+    if ((!geometry || pieceless && now-pieceless>1000) && now-lastScan>=1000) {
       lastScan=now;
       read(0,0,W,H);
       const found=locate();
       if (found && (!geometry || found.cell>geometry.cell+.5 ||
           pieceless && now-pieceless>1000 && found.cell>=geometry.cell-.5)) {
         geometry=home=found; lostSince=0; pieceless=0;
+        rival=rivalFound; state.versus=!!rival; state.rival=null;
       }
     }
     if (!geometry) return null;
     const {x,bottom,cell}=geometry, cells=new Map(), board=Array(20).fill(0);
+    const probes=[[.5,.5],[.3,.3],[.7,.3],[.3,.7],[.7,.7]];
+    // Fatigue (Quick Play from 8:00) adds permanent lines at the bottom: grey at 30-41, darker
+    // than garbage, full width and never cleared. Read as empty they made everything above
+    // look like overlay art, and the bot played blind on an empty board until it died. They
+    // are a raised floor instead: the 20 rows read start above them.
+    const dark=(col,row)=>probes.filter(([dx,dy])=>{
+      const p=pixel(x+(col+dx)*cell,bottom+(row-20+dy)*cell), lo=Math.min(...p), hi=Math.max(...p);
+      return lo>=26 && hi<=50 && hi-lo<12;
+    }).length>=3;
+    let floor=0;
+    while (floor<10 && [...Array(10).keys()].every(col=>dark(col,19-floor))) floor++;
+    let hidden=false;
     for (let y=-2;y<20;y++) for (let col=0;col<10;col++) {
-      const votes={};
-      for (const [dx,dy] of [[.5,.5],[.3,.3],[.7,.3],[.3,.7],[.7,.7]]) {
-        const p=pixel(x+(col+dx)*cell,bottom+(y-20+dy)*cell);
+      // Under the danger sign columns 1-2 are as planned (empty with no plan).
+      if (!col) hidden=y>=0 && sign(geometry,bottom+(y-floor-19.5)*cell);
+      if (hidden && col<2) { if (locked && locked[y]>>col & 1) board[y]|=1<<col; continue; }
+      const votes={}, top=y-floor<0;
+      for (const [dx,dy] of probes) {
+        const p=pixel(x+(col+dx)*cell,bottom+(y-floor-20+dy)*cell);
         // Above the board only the lit active piece belongs (brightest channel 220+); the
         // Quick Play brick wall there is as saturated but under 140.
         // Garbage is grey at 66-78; the ghost piece stays under 47 and empty cells under 27,
         // except where a floor's background art shows through the board: up to 58 there.
-        const k=colour(p, y<0 ? .58 : .32, y<0 ? 170 : 85) || (y>=0 && Math.min(...p)>61 ? "garbage" : "");
+        const k=colour(p, top ? .58 : .32, top ? 170 : 85) || (!top && Math.min(...p)>61 ? "garbage" : "");
         votes[k]=(votes[k]||0)+1;
       }
-      const k=Object.keys(votes).find(k=>k && votes[k]>=3);
-      if (k) { cells.set(y*10+col,k); if (y>=0) board[y]|=1<<col; }
+      // The stack needs only filled or not: attack particles (coloured triangles that linger a
+      // second or more) over a garbage cell split its votes between garbage and a piece colour,
+      // and with no kind reaching 3 a filled cell read empty, the most common misread in 1v1.
+      let k=Object.keys(votes).find(k=>k && votes[k]>=3);
+      // The spawn warning's red crosses are the Z's red, and their arms pass through all five
+      // probes. Between the arms (edge midpoints) a Z cell is red; a cross shows the background,
+      // or the piece it is drawn over. A Z next to two crosses read as a Z and an S at once,
+      // and the bot saw no piece for two seconds while 12 lines rose under it.
+      if (top && k==="Z") {
+        const mid=[[.5,.12],[.12,.5],[.88,.5],[.5,.88]].map(([dx,dy])=>
+          colour(pixel(x+(col+dx)*cell,bottom+(y-floor-20+dy)*cell),.58,170));
+        const under=mid.find(m=>m && mid.filter(n=>n===m).length>=3);
+        if (under!=="Z") k=under;
+      }
+      if (k) cells.set(y*10+col,k);
+      if (y>=0 && 5-(votes[""]||0)>=3) board[y]|=1<<col;
     }
     const find=(pool,free)=>{
       const visited=new Set(), found=[];
@@ -310,15 +374,37 @@
       return found;
     };
     // Mid-turn the stack is known, so a piece resting on it (soft drop, spins) still reads.
+    // Only while all of it is on screen, raised by the garbage that rose under it, if any:
+    // compared unraised, its shifted cells looked new, and an intact locked piece in it read as
+    // the one in play while the real one was still hidden in the spawn delay. Not allowed for
+    // at all, a piece soft dropped as garbage rose could not be seen until it locked.
     let candidates=[];
-    if (locked) candidates=find(new Map([...cells].filter(([i])=>{
-      const y=Math.floor(i/10), x=i-y*10; return y<0 || !(locked[y]>>x & 1);
-    })),false);
+    for (let k=0;locked && k<=8 && candidates.length!==1;k++) {
+      const raised=[...locked.slice(k),...Array(k).fill(0)];
+      if (raised.every((row,y)=>(board[y]&row)===row)) candidates=find(new Map([...cells].filter(([i])=>{
+        const y=Math.floor(i/10), x=i-y*10; return y<0 || !(raised[y]>>x & 1);
+      })),false);
+    }
     if (candidates.length!==1) {
       // Garbage can push a locked piece up over a garbage hole so it looks unsupported;
       // the piece in play is then the topmost one.
       candidates=find(cells,true).sort((a,b)=>a.y-b.y);
       if (candidates.length>1 && candidates[0].y<candidates[1].y) candidates.length=1;
+    }
+    // The spawn warning's red crosses are drawn over the piece above the board and read as Z,
+    // hiding its cells (Z's own red is the same colour), and the piece went unplayed. Above the
+    // board, Z cells are tried as either cross or piece; a reading that leaves exactly one
+    // piece is taken.
+    if (candidates.length!==1) {
+      const wild=[...cells.keys()].filter(i=>i<0 && cells.get(i)==="Z"), found=new Map();
+      const rest=new Map([...cells].filter(([i])=>!wild.includes(i)));
+      if (wild.length<=8) for (const kind in forms) for (let m=1;m<1<<wild.length;m++) {
+        const add=wild.filter((_,b)=>m>>b&1), pool=new Map(rest);
+        if (add.length>4) continue;
+        for (const i of add) pool.set(i,kind);
+        for (const c of find(pool,true)) found.set(c.kind+JSON.stringify(c.group),c);
+      }
+      if (found.size===1) candidates=[...found.values()];
     }
     debugInfo={geometry,cells:[...cells],candidates};
     readingIssue = "Board found, but no single falling piece was recognized ("+candidates.length+" candidates).";
@@ -344,7 +430,23 @@
       return null;
     }
     fullSince=0;
-    return {board,active,hold:previews(geometry,-5.2,-1.5,1),queue:previews(geometry,11,14.8,5),...garbage(geometry)};
+    const seen={board,active,floor,hold:previews(geometry,-5.2,-1.5,1),queue:previews(geometry,11,14.8,5),...garbage(geometry)};
+    // The opponent's stack height and the garbage on its way to them, a few times a second.
+    if (rival && now-rivalAt>300) {
+      rivalAt=now;
+      const r=rival, ox=Math.max(0,Math.floor(r.x-2*r.cell)), oy=Math.max(0,Math.floor(r.bottom-21*r.cell));
+      read(ox,oy,Math.min(W,Math.ceil(r.right+2*r.cell))-ox,Math.min(H,Math.ceil(r.bottom+r.cell))-oy);
+      const g=valid(r) ? r : track(r);
+      if (g) {
+        const rows=Array.from({length:20},(_,y)=>[...Array(10).keys()].reduce((bits,col)=>{
+          const p=pixel(g.x+(col+.5)*g.cell,g.bottom+(y-19.5)*g.cell);
+          return colour(p) || Math.min(...p)>61 ? bits|1<<col : bits;
+        },0));
+        // As for our board: anything above the lowest empty row is a falling piece or art.
+        state.rival={height:19-rows.lastIndexOf(0),...garbage(g)};
+      } else state.rival=null;
+    }
+    return seen;
   }
 
   const occupied=(board,x,y)=>x<0 || x>9 || y>19 || y>=0 && (board[y]>>x & 1);
@@ -353,14 +455,14 @@
   // state read from the screen then always matches the game's.
   const rotations=(kind,r)=>kind==="O" ? [] : "ISZ".includes(kind) ? [r ? ["ccw",0] : ["cw",1]] :
     [["cw",(r+1)%4],["ccw",(r+3)%4]];
-  // Rows the piece falls, from the measured gravity, before the first key (the think delay
-  // and two settling reads) and with each key after (about 65ms: tap delay, the held frame
+  // Rows the piece falls, from the measured gravity, before the first key (the think delay,
+  // which planning runs inside, and two settling reads) and with each key after (about 65ms: tap delay, the held frame
   // and the read that confirms it). Planning for a piece already on the stack while it is
   // still in the air picks the wrong kicks. At very high gravity it reaches the stack at
   // once and slides and turns along the surface.
   const falls=()=>{
     const g=state.gravity||0;
-    return {lead:g*((human.think[0]+human.think[1])/2000*pace()+.035),key:g*.065};
+    return {lead:g*(Math.max((human.think[0]+human.think[1])/2*pace(),state.planMs||0)/1000+.035),key:g*.065};
   };
   function search(board,kind,r0,x0,y0,fall=falls()) {
     // Every resting spot reachable with shifts, kicked rotations and soft drop, each with
@@ -406,8 +508,12 @@
     return out;
   }
   function land(board,kind,p) {
+    // TETR.IO only ends the game when a piece locks wholly above the board (lock out). One
+    // partly above is legal and, with the stack at the top, often the only move: refused, the
+    // bot had no plan at all and the piece locked wherever it fell. Cells above come down
+    // with the lines cleared under them; any still above are counted as over.
     const cells=boxes[kind][p.r].map(([a,b])=>[p.x+a,p.y+b]);
-    if (cells.some(([,y])=>y<0)) return null;
+    if (cells.every(([,y])=>y<0)) return null;
     let spin="";
     if (kind==="T" && p.spin) {
       // Three-corner rule; both corners on the pointed side (or the last kick) make it full.
@@ -417,24 +523,37 @@
       if (corners>=3) spin=front || p.kick===4 ? "full" : "mini";
     }
     const placed=board.slice();
-    for (const [x,y] of cells) placed[y]|=1<<x;
-    const kept=placed.filter(row=>row!==1023), lines=20-kept.length;
-    return {next:[...Array(lines).fill(0),...kept],lines,spin,clear:lines>0 && kept.every(row=>!row)};
+    for (const [x,y] of cells) if (y>=0) placed[y]|=1<<x;
+    const kept=placed.filter(row=>row!==1023), lines=20-kept.length, next=[...Array(lines).fill(0),...kept];
+    let over=0;
+    for (const [x,y] of cells) if (y<0) { if (y+lines>=0) next[y+lines]|=1<<x; else over++; }
+    return {next,lines,spin,over,clear:lines>0 && !over && next.every(row=>!row)};
   }
   function tslot(board) {
-    // T-spin double slot: a T-shaped gap pointing down under one overhang, with the arms
-    // resting on the row below. 1 when both rows are otherwise complete, less while
-    // they are still being built.
-    let best=0;
+    // The best T-spin slot: v, 1 for a double ready to clear and 1.5 for a triple, less
+    // while the rows are still being built, but never 0: a slot only paid for when nearly
+    // done was never started (0.5 T-spin doubles per 100 pieces in self-play, against 5
+    // quads). holes: the holes the slot is made of, not counted while a T is near.
+    const empty=(x,y)=>!occupied(board,x,y);
+    const gaps=(y,keep)=>{ let n=0; for (let c=0;c<10;c++) if (!(keep>>c & 1) && empty(c,y)) n++; return n; };
+    let best={v:0,holes:0};
+    const take=(missing,v,holes)=>{ v=missing ? Math.max(.1,.6-.03*missing) : v; if (v>best.v) best={v,holes}; };
+    // Double: a T-shaped gap pointing down under one overhang, the arms resting on the row below.
     for (let y=0;y<18;y++) for (let x=0;x<8;x++) {
       if (board[y+1]>>x & 7 || board[y+2]>>x+1 & 1 || occupied(board,x+1,y)) continue;
       if (!occupied(board,x,y+2) || !occupied(board,x+2,y+2) || occupied(board,x,y)===occupied(board,x+2,y)) continue;
-      let missing=0;
-      for (let c=0;c<10;c++) {
-        if ((c<x || c>x+2) && !(board[y+1]>>c & 1)) missing++;
-        if (c!==x+1 && !(board[y+2]>>c & 1)) missing++;
-      }
-      best=Math.max(best,missing ? Math.max(0,.6-.15*missing) : 1);
+      take(gaps(y+1,7<<x)+gaps(y+2,2<<x),1,1);
+    }
+    // Triple: a stem three deep in column c with a notch to side s at the middle row under a
+    // roof, and an overhang over the stem two rows above it. The T rests flat on the roof
+    // under the overhang and the last SRS kick turns it down into the stem; without the
+    // overhang an earlier kick fits and it stays up. Until the overhang is placed it counts
+    // as one more cell missing, and the slot as one hole, under the roof.
+    for (let y=2;y<18;y++) for (let c=0;c<10;c++) for (const s of [1,-1]) {
+      if (!empty(c,y-1) || !empty(c,y) || !empty(c,y+1) || !empty(c,y+2) || !empty(c+s,y+1) ||
+        !empty(c+s,y-1) || !empty(c+s,y-2) || !empty(c+2*s,y-1) || empty(c+s,y) || empty(c+s,y+2)) continue;
+      const over=!empty(c,y-2);
+      take(gaps(y,1<<c)+gaps(y+1,1<<c|1<<c+s)+gaps(y+2,1<<c)+(over ? 0 : 1),1.5,over ? 5 : 1);
     }
     return best;
   }
@@ -445,35 +564,59 @@
       for (let y=0;y<20;y++) if (board[y]>>c & 1) top=Math.min(top,y); else if (top<20) holes++;
       h.push(20-top);
     }
+    // The well is the one gap of the highest row in the run of one-gap rows from the
+    // bottom: column 10 kept open for Tetrises, or the hole of the garbage batch on top,
+    // which clears it fastest kept open and dug down. With column 10 always the well the
+    // stack grew over garbage holes after spikes; with the bottom row's gap, over the top
+    // batch's hole once batches from a 1v1 opponent came with different holes.
+    const single=row=>{ const gap=1023^row; return gap && !(gap&gap-1); };
+    let t=20;
+    while (t>0 && single(board[t-1])) t--;
+    const w=t<20 ? 31-Math.clz32(1023^board[t]) : 9;
     let bump=0, ready=0;
-    for (let c=1;c<9;c++) bump+=Math.abs(h[c]-h[c-1]);
-    for (let y=19;y>=0 && (board[y]&511)===511 && !(board[y]&512);y--) ready++;
-    return {h,holes,bump,ready,max:Math.max(...h),sum:h.slice(0,9).reduce((a,b)=>a+b,0)};
+    for (let c=1;c<10;c++) if (c!==w && c-1!==w) bump+=Math.abs(h[c]-h[c-1]);
+    for (let y=t;y<20 && board[y]===(1023^1<<w);y++) ready++;
+    return {h,w,holes,bump,ready,max:Math.max(...h),sum:h.reduce((a,b,c)=>c===w ? a : a+b,0)};
   }
   // Aggressive: column 10 is kept open for Tetrises, small clears are discouraged until
-  // the stack gets high, and T-spins and all clears pay most.
-  function reward({lines,spin,clear},danger) {
+  // the stack gets high, and T-spins and all clears pay most. A T-spin double sends as much
+  // as a Tetris from half the rows, so it pays about as much.
+  function reward({lines,spin,clear,over},danger) {
+    // Left above the board, the next piece will likely have nowhere to spawn: a last resort.
+    if (over) return -500+10*lines;
     if (clear) return 50;
-    if (spin==="full") return [1,8,28,36][lines];
+    if (spin==="full") return [1,28,36,40][lines];
     if (spin==="mini") return lines ? 2 : .5;
     return danger ? 4*lines : [0,-6,-3,-2,30][lines];
   }
-  // tsd: a T is in hold or the next three, so a T-spin slot will be used soon; without
-  // one a slot is only a gap the stack grows around.
+  // A garbage well stays open even in danger, when digging matters most, and twice as firmly
+  // as column 10: simulated, about 4% more sent per piece, survival within noise.
+  // tsd: a T is in hold or the next three, so a T-spin slot will be used soon: its holes
+  // are not counted and the slot is worth more. Without one a slot is still worth
+  // building towards, a little. In 1v1 self-play, against slots valued only with a T near
+  // and the double paid 8: 70 of 128 won, T-spin doubles 0.4 to 1.2 per 100 pieces.
+  // Free holes without a T near, or heavier slots, traded quads for doubles and won less.
+  // In danger slots are not built at all (no value, holes counted): near the top an overhang
+  // is a hole, not a setup. A T-spin already there still pays through reward(). In self-play
+  // even (135 of 256), whose spikes rarely reach danger; real opponents' do.
   function score(board,danger,limit,tsd) {
-    const f=shape(board);
-    return -6*f.holes - .7*f.bump - .12*f.sum - (danger ? 0 : .5)*f.h[9] + .6*Math.min(f.ready,4) +
-      (tsd ? 14*tslot(board) : 0) - (f.max>limit ? 1.5*(f.max-limit)**2 : 0);
+    const f=shape(board), t=danger ? {v:0,holes:0} : tslot(board);
+    return (tsd ? 6*t.holes : 0)-6*f.holes - .7*f.bump - .12*f.sum - (f.w===9 ? (danger ? 0 : .5) : 1)*f.h[f.w] + .6*Math.min(f.ready,4) +
+      (tsd ? 14 : 8)*t.v - (f.max>limit ? 1.5*(f.max-limit)**2 : 0);
   }
   // Lines sent by a clear, TETR.IO style. b2b: difficult clears (quads, spins) in a row so
   // far; combo: clears in a row so far, -1 for none. Back-to-back adds 1 and the combo
-  // multiplies; from the third clear in a row even singles send.
-  // ponytail: surge (the burst sent when a long back-to-back chain breaks) is left out.
+  // multiplies; from the third clear in a row even singles send. A clear that breaks a chain
+  // shown as B2B x4 or more (b2b 5+) releases a surge: 4 lines at x4 and one more per level in
+  // 1v1, 3 fewer in Quick Play. A 1v1 opponent's x16 surge took four rounds off us, and
+  // releasing our own is what cancels one.
+  // ponytail: the back-to-back bonus stays 1; TETR.IO grows it slowly with long chains.
   function attack({lines,spin,clear},b2b,combo) {
     if (!lines) return 0;
     const c=combo+1, hard=lines===4 || spin;
     const base=(spin==="full" ? 2*lines : spin==="mini" ? lines-1 : [0,0,1,2,4][lines])+(hard && b2b>0 ? 1 : 0);
-    return Math.floor(Math.max(base*(1+.25*c),c>1 ? Math.log1p(1.25*c) : 0))+(clear ? 10 : 0);
+    const surge=!hard && b2b>=5 ? b2b-1-(state.versus ? 0 : 3) : 0;
+    return Math.floor(Math.max(base*(1+.25*c),c>1 ? Math.log1p(1.25*c) : 0))+(clear ? 10 : 0)+surge;
   }
   function raise(board,n) {
     // Garbage rows enter from below. Their hole is unknown; under the lowest column is a guess.
@@ -485,9 +628,11 @@
   // stack switched the look-ahead to danger rewards, so towers paid for themselves.
   // Garbage still coming rises on each piece too, less what it cancels: pictured without
   // it, a stack built up for a Tetris looked safe right up to a spike's arrival.
-  function ahead(board,kinds,left,b2b,combo,danger,limit,tsd) {
-    const outs=[];
-    for (const p of drops(board,kinds[0])) {
+  // A T is searched like the piece in play, spins and tucks included, so a T-spin two pieces
+  // away is seen; other pieces only hard drop, at a sixth of the cost.
+  function ahead(board,kinds,left,b2b,combo,k,depth=0) {
+    const {danger,limit,tsd}=k, outs=[];
+    for (const p of kinds[0]==="T" ? search(board,"T",0,3,k.y0) : drops(board,kinds[0])) {
       const l=land(board,kinds[0],p);
       if (!l) continue;
       const sent=attack(l,b2b,combo), r=Math.min(8,Math.max(0,left-sent));
@@ -496,19 +641,34 @@
       outs.push({l,next,gain,left:Math.max(0,left-sent-r),v:gain+score(next,danger,limit,tsd)});
     }
     if (kinds.length<2) return Math.max(...outs.map(o=>o.v));
-    return Math.max(...outs.sort((a,b)=>b.v-a.v).slice(0,4).map(({l,next,gain,left})=>gain+ahead(next,kinds.slice(1),
-      left,l.lines===4 || l.spin && l.lines ? b2b+1 : l.lines ? 0 : b2b,l.lines ? combo+1 : -1,danger,limit,tsd)));
+    return Math.max(...outs.sort((a,b)=>b.v-a.v).slice(0,BEAM[depth]).map(({l,next,gain,left})=>gain+ahead(next,kinds.slice(1),
+      left,l.lines===4 || l.spin && l.lines ? b2b+1 : l.lines ? 0 : b2b,l.lines ? combo+1 : -1,k,depth+1)));
   }
-  function decide(s) {
+  // Look-ahead over the whole visible queue (5 pieces), keeping the 4 best boards after the
+  // first, then 2, then 1 and 1. In 1v1 self-play, against 3 pieces with 4 kept at each step:
+  // 83 of 128 won, attack/piece .44 to .52, T-spins 1.1 to 3.5 per 100 pieces, at 80ms a
+  // piece in node against 53ms (inside 1v1's think delay, about 80ms). Keeping 4,3,2,1 took
+  // 160ms; 3,2,2,1 played the same at 93ms.
+  const BEAM=[4,2,1,1], DEPTH=5;
+  function* plan(s) {
     // Garbage that is due (red) rises on the next placement that clears nothing, up to 8
     // lines at a time. A clear only holds it back, so only the lines its attack cancels
     // (oldest, red, first) are spared; the rest is counted as risen whatever is placed.
     // Quick Play sends big spikes from the first floor and bigger ones higher up, so the
     // stack is kept low, lower as gravity rises: height penalties start at 8 rows up to
     // 3 rows/s, down to 7 rows from 8 rows/s.
-    const limit=8-Math.min(1,Math.max(0,((state.gravity||0)-3)/5));
+    // Fatigue's permanent lines take their rows off the top, so the stack is kept that much lower.
+    // A 1v1 opponent sends 9 lines and more at once from the start: the stack is kept 2 rows
+    // lower there, but danger (clears over everything) still starts where it does solo. Tied
+    // to the lower limit, 4-5 lines coming over a 3-row stack switched to danger, and singles
+    // and doubles that sent nothing lost a round to the opponent's quads.
+    const safe=8-Math.min(1,Math.max(0,((state.gravity||0)-3)/5))-(s.floor||0), limit=safe-(state.versus ? 2 : 0);
+    // Lines that top the opponent out (their stack and the garbage already on its way to them
+    // reaching 20 rows) are taken. Anything less is left for bigger clears: chip damage sent
+    // to a high opponent fed the combos they dug out with, and a 12-line counter killed us.
+    const rival=state.rival, lethal=rival ? Math.max(1,20-rival.height-rival.incoming) : Infinity;
     const tsd=s.hold==="T" || (s.queue||"").slice(0,3).includes("T");
-    const incoming=s.incoming||0, danger=shape(s.board).max+incoming>=limit+2, options=[];
+    const incoming=s.incoming||0, danger=shape(s.board).max+incoming>=safe+2, options=[];
     const consider=(kind,spots,next,hold)=>{
       for (const p of spots) {
         const landed=land(s.board,kind,p);
@@ -517,40 +677,56 @@
         const after=rise ? raise(landed.next,rise) : landed.next;
         const topped=landed.next.slice(0,rise).some(Boolean);
         // Fewer keys and soft drops only win ties; flashy routes stay when they score.
-        const gain=reward(landed,danger)+3*Math.min(sent,incoming)-(topped ? 1000 : 0)
+        const gain=reward(landed,danger)+3*Math.min(sent,incoming)+(sent-incoming>=lethal ? 30 : 0)-(topped ? 1000 : 0)
           -.03*p.n-.4*p.sd; // the search's route cost
         // What is still coming after this piece (yellow, and red beyond the cap of 8), and
         // the combo and back-to-back the next piece would continue, for the look-ahead.
         const left=Math.max(0,incoming-sent-rise), {lines,spin}=landed;
         const combo=lines ? state.combo+1 : -1, b2b=lines===4 || spin && lines ? state.b2b+1 : lines ? 0 : state.b2b;
-        options.push({kind,p,landed,after,next,hold,gain,left,combo,b2b,v:gain+score(after,danger,limit,tsd)});
+        // In 1v1 a back-to-back chain is stored surge: worth a point a level while safe, so it is
+        // not thrown away on a small clear. In danger clearing comes first.
+        const chain=state.versus && !danger ? b2b-state.b2b : 0;
+        options.push({kind,p,landed,after,next,hold,gain:gain+chain,left,combo,b2b,v:gain+chain+score(after,danger,limit,tsd)});
       }
     };
     const kind=s.active.kind, [cx,cy]=corner[kind][s.active.rot];
-    const q=s.queue||"";
-    consider(kind,search(s.board,kind,s.active.rot,s.active.x-cx,s.active.y-cy),q.slice(0,2),false);
+    // With the stack near the top every key is urgent: three pieces of look-ahead, at a third
+    // of the time.
+    const q=s.queue||"", depth=panic() ? 3 : DEPTH;
+    consider(kind,search(s.board,kind,s.active.rot,s.active.x-cx,s.active.y-cy),q.slice(0,depth),false);
+    yield;
     const other=s.hold || s.queue[0];
     if (!state.held && other && other!==kind)
-      consider(other,search(s.board,other,0,3,-2),s.hold ? q.slice(0,2) : q.slice(1,3),true);
+      consider(other,search(s.board,other,0,3,-2+(s.floor||0)),s.hold ? q.slice(0,depth) : q.slice(1,depth+1),true);
     options.sort((a,b)=>b.v-a.v);
-    // Two pieces of look-ahead for the front runners. With one, a stack ready for a Tetris
-    // gave up on it (capping its well with a single) while the I was two pieces away.
-    const top=options.slice(0,12);
+    // Look-ahead (BEAM, DEPTH) for the 8 front runners. With one piece, a stack ready for a
+    // Tetris gave up on it (capping its well with a single) while the I was two pieces away.
+    // 8 front runners won 70 of 128 self-play games against 12, at two thirds of the time.
+    const top=options.slice(0,8);
     for (const o of top) if (o.next) {
-      const best=ahead(o.after,o.next,o.left,o.b2b,o.combo,danger,limit,tsd);
+      const best=ahead(o.after,o.next,o.left,o.b2b,o.combo,{danger,limit,tsd,y0:-2+(s.floor||0)});
       if (best>-Infinity) o.v=o.gain+best;
+      yield;
     }
     top.sort((a,b)=>b.v-a.v);
-    // Now and then a human takes the runner-up.
-    if (top[1] && Math.random()<human.misplace && top[0].v-top[1].v<10) return top[1];
+    // Now and then a human takes the runner-up, but only while calm: under garbage it cost
+    // a quarter of simulated survival. Never in 1v1, where it lost 79 of 192 self-play games.
+    if (top[1] && !state.versus && !danger && !s.incoming && Math.random()<human.misplace && top[0].v-top[1].v<10) return top[1];
     return top[0];
+  }
+  // Planning in one go held the game's main thread for 80ms and more a piece, and it dropped
+  // frames. turn() runs it a front runner per task so the game draws in between; tests and
+  // self-play take it in one go.
+  const decide=s=>{ const g=plan(s); let r; while (!(r=g.next()).done); return r.value; };
+  async function planned(s) {
+    for (const g=plan(s);;) { const r=g.next(); if (r.done) return r.value; await new Promise(go=>setTimeout(go)); }
   }
   function route(o,board) {
     const steps=[];
     let v=o.p.from;
     for (;v.parent;v=v.parent) steps.unshift(v);
     // Occasional wrong tap, corrected straight away, before any soft drop.
-    if (Math.random()<human.mistap) {
+    if (!panic() && Math.random()<human.mistap) {
       const end=steps.findIndex(v=>v.move==="down"), at=Math.floor(Math.random()*((end<0?steps.length:end)+1));
       const base=at ? steps[at-1] : v, d=Math.random()<.5 ? -1 : 1;
       if (fits(board,o.kind,base.r,base.x+d,base.y))
@@ -563,7 +739,7 @@
   // Feel, in ms. Bursts are short runs of quick pieces.
   const human={tap:[55,145],burstTap:[35,75],think:[160,370],burstThink:[65,150],
     hesitation:[130,310],hesitationChance:.18,
-    burstChance:.08,burstPieces:[2,5],misplace:.14,mistap:.18};
+    burstChance:.12,burstPieces:[2,6],misplace:.14,mistap:.18};
   const between=([a,b])=>a+Math.random()*(b-a);
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   // Gravity in rows per second: rows fallen over time watched, between reads of the same
@@ -585,8 +761,24 @@
     }
     fallen={kind,rot,board,y,t:now,measuring:state.measuring};
   }
-  const pace=()=>Math.max(.1,Math.min(1,(3/(state.gravity||0))**2));
-  const wait=(normal,burst,extra=0)=>sleep((between(state.burst>0 ? burst : normal)+extra)*pace());
+  // Tempo wanders piece by piece, a random walk in log space that drifts back to 1 (about
+  // 0.5x to 1.9x, holding for ten or so pieces), so speed comes in spells instead of rising
+  // in a straight line with gravity. Garbage coming cuts any slow spell short.
+  const drift=incoming=>{
+    const noise=.24*(Math.random()+Math.random()+Math.random()-1.5);
+    state.tempo=Math.max(-.9,Math.min(.9,.92*(state.tempo||0)+noise));
+    if (incoming) state.tempo=Math.min(state.tempo,0);
+  };
+  // A tall stack is played faster, as a human does under pressure: full delays up to 6 rows,
+  // half from 12, and none at all from 14, where only speed and line clears count.
+  const panic=()=>(state.height||0)>=14;
+  // Against a 1v1 opponent speed is attack: there delays are cut to 20%. Full ones gave 1.46
+  // pieces/s, halved 1.56-1.59, 30% 1.73-2.2, against opponents' 1.66-2.10; the frames each
+  // key waits to be seen on screen, and planning, are most of what is left.
+  const pace=()=>panic() ? 0 : Math.max(.1,Math.min(1,(3/(state.gravity||0))**2))*Math.exp(state.tempo||0)*
+    Math.max(.5,Math.min(1,1.5-(state.height||0)/12))*(state.versus ? .2 : 1);
+  // spent: ms already gone on the way (planning), taken off the delay.
+  const wait=(normal,burst,extra=0,spent=0)=>sleep(Math.max(0,(between(state.burst>0 ? burst : normal)+extra)*pace()-spent));
   // rAF callbacks run in registration order, so ours may fire before the game renders.
   // The task queued from rAF runs after every rAF callback, on the frame just drawn.
   const tick=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve)));
@@ -625,15 +817,37 @@
     // "dropped" or "held" on success. Any surprise (gravity lock, kick, misread) returns
     // false so the caller re-reads and re-plans.
     // A board other than the predicted one means the last placement did not go as planned
-    // (it locked early, or garbage rose after no clear), so the planned combo did not happen.
-    if (state.predicted && String(state.predicted)!==String(s.board)) { state.drifts++; state.combo=-1; }
-    state.predicted=null;
+    // (it locked early or was misread), so the planned combo did not happen. Garbage rising
+    // under the predicted stack after no clear is expected and not counted.
+    const was=state.predicted || state.recheck, rose=was && [...Array(9).keys()].some(k=>String(s.board.slice(0,20-k))===String(was.slice(k)));
+    if (was && !rose) {
+      // What went wrong, for the panel: cells off (+ read but not planned, - planned but not
+      // read), the rows (from the bottom) and the move.
+      const bits=d=>{ let n=0; for (;d;d&=d-1) n++; return n; };
+      const more=s.board.reduce((n,row,y)=>n+bits(row&~was[y]),0), less=s.board.reduce((n,row,y)=>n+bits(was[y]&~row),0);
+      const rows=s.board.flatMap((row,y)=>row!==was[y] ? [20-y] : []);
+      // In a 1v1 match one turn in ten read a single cell off the plan, low in the stack, after
+      // every kind of piece: a misread, not a misplacement, which moves 4 cells. One or two
+      // cells off are read once more before the combo is given up.
+      if (more+less<=2 && !state.recheck) {
+        state.recheck=was; state.predicted=null;
+        state.issue="Board read "+(more+less)+" cell(s) off the plan, reading again";
+        return false;
+      }
+      state.drifts++; state.combo=-1;
+      state.drift="+"+more+"/-"+less+" cells, rows "+rows.at(-1)+"-"+rows[0]+", after "+state.move+(state.recheck ? ", read twice" : "");
+      console.debug("tetr bot drift",state.drift,{planned:was,read:s.board});
+    } else if (state.recheck) state.rereads=(state.rereads||0)+1;
+    state.predicted=state.recheck=null;
+    state.height=shape(s.board).max+(s.floor||0);  // fatigue's permanent lines take rows too
     state.measuring=true;
-    const o=decide(s);
+    const t0=performance.now(), o=await planned(s);
+    state.planMs=.8*(state.planMs||0)+.2*(performance.now()-t0);
     if (!o) { state.issue="No reachable landing"; return false; }
     phase((o.hold ? "hold for " : "plan ")+o.kind+" to column "+(o.p.x+corner[o.kind][o.p.r][0]+1));
     const hesitation=Math.random()<human.hesitationChance ? between(human.hesitation) : 0;
-    await wait(human.think,human.burstThink,hesitation);
+    // Planning is part of the think: a deeper search only costs time where it outlasts it.
+    await wait(human.think,human.burstThink,hesitation,performance.now()-t0);
     if (o.hold) {
       // Hold works once per piece; a re-plan after a hold must not press it again. Any new
       // piece means it worked (the hold box may have been misread). The same piece still
@@ -665,12 +879,33 @@
     for (const [i,step] of steps.entries()) {
       phase("key "+(i+1)+"/"+steps.length+" "+step.move);
       if (step.move==="down") {
+        // Soft drop runs at the game's soft drop factor (Config > Handling, SDF). The default
+        // 6x gravity takes seconds to bring a piece down to a spin at the first league
+        // speed, so the rate is shown with a hint while it is under 30 rows/s.
         key("down","keydown",run);
         state.measuring=false;
-        try { s=await waitFor(run,v=>!same(v) || v.active.y>=step.y-shift+corner[kind][step.r][1],locked,600); }
+        const y0=s.active.y, t0=performance.now(), [cx,cy]=corner[kind][step.r];
+        // Down is let go once the piece is at the planned row, rests on the stack short of it,
+        // or cannot be seen for half a second. Garbage rising under the stack while the piece
+        // fell left the planned row out of reach; with down held, every new piece then dropped
+        // straight down the middle for 10 seconds (two rounds lost in one match).
+        let unread=0;
+        try {
+          for (let f=0;f<600;f++) {
+            const v=await waitFor(run,()=>true,locked,1);
+            if (generation!==run) return false;
+            if (!v) { if (++unread>=30) break; continue; }
+            unread=0; s=v;
+            if (!same(v)) break;
+            follow(v);
+            const bx=v.active.x-cx, by=v.active.y-cy;
+            if (by>=step.y-shift || !fits(locked,kind,step.r,bx,by+1)) break;
+          }
+        }
         // Measuring stays off for the rest of the piece: the game sees the key released a
         // frame or two late, and those soft-drop rows read as gravity.
         finally { key("down","keyup",run); }
+        if (s && s.active.y-y0>=4) state.softDrop=(s.active.y-y0)/((performance.now()-t0)/1000);
         grounded=true;
       } else {
         await wait(human.tap,human.burstTap);
@@ -699,6 +934,12 @@
     phase("drop");
     await tap("drop",run);
     state.predicted=shift ? null : o.landed.next;
+    state.move=o.kind+(o.landed.lines ? " clearing "+o.landed.lines : "")+(o.p.spin ? " spin" : "")+(o.p.sd ? " soft drop" : "");
+    // The next board is read once it has at least the rows planned, garbage included, or after
+    // 250ms when it has fewer (less garbage came than the meter showed). Due garbage rises a row
+    // at a time, and planned mid-rise an I was laid flat over its well; while fatigue's lines
+    // and garbage animate in, the board briefly reads empty.
+    state.expect=!shift && {rows:o.after.filter(Boolean).length,until:performance.now()+250};
     // Combo and back-to-back follow the planned clear; the screen shows neither reliably.
     const {lines,spin}=o.landed;
     state.combo=lines ? state.combo+1 : -1;
@@ -712,8 +953,8 @@
   async function play() {
     if (state.running) return;
     const run=++generation;
-    Object.assign(state,{running:true,turns:0,misses:0,missed:{},combo:-1,b2b:0,predicted:null,drifts:0,held:false,slowest:0,readMs:0,gravity:0,rows:0,watched:0,measuring:false,
-      burst:0,tetrises:0,spins:0});
+    Object.assign(state,{running:true,turns:0,misses:0,missed:{},combo:-1,b2b:0,predicted:null,recheck:null,rereads:0,drift:"",drifts:0,held:false,slowest:0,readMs:0,gravity:0,rows:0,watched:0,measuring:false,
+      burst:0,tempo:0,height:0,tetrises:0,spins:0});
     geometry=null; lastScan=-Infinity;
     // Longest gap between rendered frames, shown so stutter can be measured.
     let previous=performance.now();
@@ -723,37 +964,50 @@
       requestAnimationFrame(measure);
     };
     requestAnimationFrame(measure);
-    message("Reading board - F8 stops");
+    message("Reading board, ` stops");
     let fails=0;
     try {
-      while (generation===run) {
+      while (generation===run) try {
         // Two identical reads in a row: line-clear and spawn animations have settled. The
         // predicted stack lets a piece that already landed be read during its lock delay.
         let last;
         phase("reading");
-        const s=await waitFor(run,v=>{ const b=String(v.board)+v.active.kind, ok=b===last; last=b; return ok; },state.predicted);
+        const s=await waitFor(run,v=>{ const b=String(v.board)+v.active.kind, ok=b===last; last=b;
+          return ok && (!state.expect || v.board.filter(Boolean).length>=state.expect.rows || performance.now()>state.expect.until); },state.predicted);
+        state.expect=false;
         const result=s && await turn(run,s);
         if (generation!==run) return;
         if (!result) { state.misses++; state.missed[state.issue]=(state.missed[state.issue]||0)+1; }
         if (result==="held") fails=0;
         else if (result) {
           fails=0; state.turns++; state.held=false;
+          drift(s.incoming);
           if (state.burst>0) state.burst--;
           else if (Math.random()<human.burstChance) state.burst=Math.round(between(human.burstPieces));
           message("Playing - "+state.turns+" drops, "+state.tetrises+" tetrises, "+state.spins+" T-spins"+
-            (state.burst ? " (burst)" : "")+" | incoming "+s.incoming+" ("+s.ready+" due), combo "+Math.max(0,state.combo)+", b2b "+state.b2b+", gravity "+state.gravity.toFixed(1)+" rows/s, "+state.drifts+" drifts, slowest frame "+Math.round(state.slowest)+
-            "ms, read "+state.readMs.toFixed(1)+"ms, "+state.misses+" misses"+(state.misses ? " (last: "+state.issue+")" : "")+" - F8 stops");
+            (state.burst ? " (burst)" : "")+" | incoming "+s.incoming+" ("+s.ready+" due)"+
+            (state.versus ? ", 1v1 opponent "+(state.rival ? state.rival.height+" high +"+state.rival.incoming : "unread") : "")+", combo "+Math.max(0,state.combo)+", b2b "+state.b2b+", gravity "+state.gravity.toFixed(1)+" rows/s, "+
+            (state.softDrop ? "soft drop "+Math.round(state.softDrop)+" rows/s"+(state.softDrop<30 ? " (raise SDF in Config > Handling)" : "")+", " : "")+state.drifts+" drifts"+(state.drift ? " (last: "+state.drift+")" : "")+", "+(state.rereads||0)+" misreads fixed by reading again"+", slowest frame "+Math.round(state.slowest)+
+            "ms, read "+state.readMs.toFixed(1)+"ms, "+state.misses+" misses"+(state.misses ? " (last: "+state.issue+")" : "")+", ` stops");
           state.slowest=0;
-        } else if (++fails>=3) message("Waiting - "+state.issue+" - F8 stops");
+        } else if (++fails>=3) message("Waiting - "+state.issue+", ` stops");
+      } catch (err) {
+        // A hidden tab or a stop ends play. Any other error is one bad turn: once it ended
+        // the whole match, and the pieces fell down the middle from then on.
+        if (generation!==run || document.hidden) throw err;
+        console.error(err);
+        state.misses++; state.issue="Error: "+err.message;
+        message("Waiting - "+state.issue+", ` stops");
+        await sleep(100);
       }
     } catch (err) { if (run===generation) stop(err.message); }
   }
   addEventListener("keydown",event=>{
-    if (!event.isTrusted || event.code!=="F8") return;
+    if (!event.isTrusted || event.code!=="Backquote") return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.repeat) return;
     if (state.running) stop();
     else play();
   },true);
-  window.tetrScreenBot={state,start:play,stop,observe,decide,land,attack,fall,pace,debug:()=>debugInfo};
+  window.tetrScreenBot={drift,state,start:play,stop,observe,decide,land,shape,score,attack,fall,pace,debug:()=>debugInfo};
 })();

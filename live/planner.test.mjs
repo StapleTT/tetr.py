@@ -3,15 +3,15 @@ import test from "node:test";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
-// Loads the userscript's planner without a browser. Random is pinned so no "human"
+// Loads the userscript's planner without a browser. Random is pinned high so no "human"
 // mistakes are taken.
-function planner() {
+function planner(random = 0.99) {
   class HTMLCanvasElement {}
   const page = {HTMLCanvasElement, performance, addEventListener() {}, console,
     document: {createElement: () => ({style: {}}), documentElement: {append() {}}, body: {}, addEventListener() {}}};
   page.window = page;
   vm.createContext(page);
-  vm.runInContext("Math.random = () => 0.99;", page);
+  if (random !== null) vm.runInContext(`Math.random = () => ${random};`, page);
   vm.runInContext(readFileSync(new URL("screen.user.js", import.meta.url), "utf8"), page);
   return page.tetrScreenBot;
 }
@@ -28,6 +28,78 @@ test("an I goes down the open right column for a Tetris", () => {
   assert.equal(o.landed.lines, 4);
 });
 
+test("the runner-up is only taken by mistake while no garbage is coming", () => {
+  const s = incoming => ({board: board(["##..######", "###.######"]), active: spawn("O"), hold: "", queue: "IL", incoming, ready: 0});
+  const at = (random, incoming) => planner(random).decide(s(incoming)).p.x;
+  assert.notEqual(at(0, 0), at(0.99, 0));
+  assert.equal(at(0, 2), at(0.99, 2));
+});
+
+test("after a spike the stack is not built over the garbage's open column", () => {
+  const bot = planner();
+  bot.state.gravity = 8;
+  bot.state.held = true;  // this piece only
+  const s = {board: board(["....##....", "###.###.##", ...Array(7).fill("###.######")]),
+    active: spawn("L"), hold: "", queue: "OSZ", incoming: 6, ready: 0};
+  assert.ok(bot.decide(s).landed.next.every(row => !(row >> 3 & 1)));
+});
+
+test("with the stack at the top a piece may lock partly above the board", () => {
+  const bot = planner();
+  bot.state.gravity = 8;
+  bot.state.held = true;  // this piece only
+  // Only lock out (wholly above) ends the game; these used to get no plan at all.
+  const top = ["###...####", "####.#####", ...Array(18).fill("####.#####")];
+  for (const kind of "OSZ") {
+    const o = bot.decide({board: board(top), active: spawn(kind), hold: "", queue: "OSZ"});
+    assert.ok(o, kind);
+  }
+  // Cells above come down with the lines cleared under them.
+  const l = bot.land(board([...Array(3).fill("####.#####"), ...Array(17).fill("#####.####")]), "I", {r: 1, x: 2, y: -1});
+  assert.deepEqual([l.lines, l.over], [3, 0]);
+  assert.equal(l.next[2], 0b10000);
+});
+
+test("the well is the hole of the garbage on top, or column 10 over it", () => {
+  const {shape} = planner();
+  // Two batches from a 1v1 opponent with different holes: the top one is dug first.
+  const garbage = [".#########", ".#########", "####.#####", "####.#####", "####.#####"];
+  assert.deepEqual([shape(board(garbage)).w, shape(board(garbage)).ready], [0, 2]);
+  // Our own Tetris rows above it are cleared first.
+  const both = board(["#########.", "#########.", ...garbage]);
+  assert.deepEqual([shape(both).w, shape(both).ready], [9, 2]);
+});
+
+test("in 1v1 lines that top the opponent out are sent now, chip damage is not", () => {
+  const s = {board: board(Array(3).fill("#########.")), active: spawn("I"), hold: "", queue: "OSZ", incoming: 0, ready: 0};
+  const at = rival => {
+    const bot = planner();
+    Object.assign(bot.state, {versus: true, rival, held: true});
+    return bot.decide(s).landed.lines;
+  };
+  assert.equal(at({height: 3, incoming: 0}), 0);
+  assert.equal(at({height: 12, incoming: 4}), 0);  // 2 lines leave them at 18
+  assert.equal(at({height: 14, incoming: 4}), 3);
+});
+
+test("in 1v1 a long back-to-back chain is not broken for a small clear", () => {
+  const s = {board: board(["#####..###", "######.###", "#########."]), active: spawn("S"), hold: "", queue: "OSZ", incoming: 0, ready: 0};
+  const at = b2b => {
+    const bot = planner();
+    Object.assign(bot.state, {versus: true, b2b, held: true});
+    return bot.decide(s).landed.lines;
+  };
+  assert.equal(at(0), 2);
+  assert.equal(at(8), 0);  // its surge is kept for later
+});
+
+test("in 1v1 a few lines coming over a low stack do not switch to danger's small clears", () => {
+  const bot = planner();
+  Object.assign(bot.state, {versus: true, held: true});
+  const s = {board: board(["######....", "#######...", "########.."]), active: spawn("T"), hold: "", queue: "OSZ", incoming: 5, ready: 0};
+  assert.equal(bot.decide(s).landed.lines, 0);
+});
+
 test("a T is kicked into a ready slot for a T-spin double", () => {
   const bot = planner();
   const s = {board: board([
@@ -41,16 +113,39 @@ test("a T is kicked into a ready slot for a T-spin double", () => {
   assert.equal(o.landed.lines, 2);
 });
 
-test("a T-spin slot is kept open only while a T is coming", () => {
+test("a T is kicked under an overhang into a T-spin triple", () => {
+  const bot = planner();
+  const s = {board: board([
+    "####......",
+    "###.......",
+    "###.######",
+    "###..#####",
+    "###.######",
+  ]), active: spawn("T"), hold: "", queue: ""};
+  const o = bot.decide(s);
+  assert.equal(o.landed.spin, "full");
+  assert.equal(o.landed.lines, 3);
+});
+
+test("a T-spin slot is kept open, even before a T is in sight", () => {
   const bot = planner();
   bot.state.gravity = 2;
   bot.state.held = true;  // this piece only
-  const s = {board: board([".###..##..", "####..###.", "####...##.", ...Array(6).fill("#####.####")]),
+  const s = {board: board([".###..##..", "####..###.", "####...##.", ...Array(5).fill("#####.####"), "########.."]),
     active: spawn("L"), hold: ""};
-  // The next piece is the same either way; only the T behind it differs. With it the L goes
-  // right and leaves the slot in columns 5-7; without it the L fills the slot.
+  // The L goes right and leaves the slot in columns 5-7 whether or not a T is coming:
+  // filled, the next T would have to start a slot over.
   assert.equal(bot.decide({...s, queue: "OTO"}).p.x, 8);
-  assert.equal(bot.decide({...s, queue: "OOO"}).p.x, 4);
+  assert.equal(bot.decide({...s, queue: "OOO"}).p.x, 8);
+});
+
+test("in danger a T-spin slot's overhang counts as a hole", () => {
+  const bot = planner();
+  // The same board with and without an overhang over a T-spin double slot (columns 5-7).
+  const slot = board([".....#....", "#####...##", "######.###"]), flat = board(["#####...##", "######.###"]);
+  const gap = (danger) => bot.score(slot, danger, 6, true) - bot.score(flat, danger, 6, true);
+  assert.ok(gap(false) > 0);   // calm, with a T coming: the slot is worth building
+  assert.ok(gap(true) < 0);    // in danger: just a hole
 });
 
 test("a tower does not pay for itself by switching on danger rewards", () => {
@@ -58,9 +153,11 @@ test("a tower does not pay for itself by switching on danger rewards", () => {
   bot.state.gravity = 1.8;
   bot.state.held = true;  // this piece only
   // From a game: an O on top of the middle made the stack tall enough for danger mode,
-  // where the I's triple next scored more. It belongs flat on the left.
+  // where the I's triple next scored more. It belongs flat on the left. Three pieces are
+  // shown, as in the game then: seeing all five, the Tetris after the I brings the middle
+  // back down and the O may go there.
   const s = {board: board(["....###...", ".#..####..", ...Array(5).fill("#########."), "..#######."]),
-    active: spawn("O"), hold: "S", queue: "ITLJZ", incoming: 1, ready: 0};
+    active: spawn("O"), hold: "S", queue: "ITL", incoming: 1, ready: 0};
   assert.equal(bot.decide(s).p.x, 1);
 });
 
@@ -100,8 +197,8 @@ test("routes follow how far the piece falls per key", () => {
   assert.equal(bot.decide(s).landed.lines, 0);
 });
 
-test("attack counts back-to-back and combo like TETR.IO", () => {
-  const {attack} = planner();
+test("attack counts back-to-back, combo and surge like TETR.IO", () => {
+  const bot = planner(), {attack} = bot;
   assert.equal(attack({lines: 4}, 0, -1), 4);
   assert.equal(attack({lines: 4}, 1, -1), 5);                 // back-to-back quad
   assert.equal(attack({lines: 2, spin: "full"}, 2, 0), 6);    // B2B TSD, second clear: (4+1)*1.25
@@ -109,6 +206,38 @@ test("attack counts back-to-back and combo like TETR.IO", () => {
   assert.equal(attack({lines: 1}, 0, 2), 1);                  // single, fourth clear
   assert.equal(attack({lines: 2}, 0, 3), 2);                  // double, fifth clear
   assert.equal(attack({lines: 0}, 3, 5), 0);
+  assert.equal(attack({lines: 1}, 5, -1), 1);                 // breaks B2B x4 in Quick Play: surge 1
+  assert.equal(attack({lines: 4}, 5, -1), 5);                 // a quad keeps the chain: no surge
+  bot.state.versus = true;
+  assert.equal(attack({lines: 2}, 17, 0), 17);                // breaks x16 in 1v1: double 1 + surge 16
+
+});
+
+test("tempo wanders in spells, and never stays slow while garbage is coming", () => {
+  const bot = planner(null);
+  bot.state.gravity = 12;  // delays at their floor, where speed used to be flat
+  const paces = [];
+  for (let i = 0; i < 2000; i++) { bot.drift(0); paces.push(bot.pace()); }
+  const lo = Math.min(...paces), hi = Math.max(...paces);
+  assert.ok(lo >= .1 * Math.exp(-.9) && hi <= .1 * Math.exp(.9), `${lo} ${hi}`);
+  assert.ok(hi / lo > 2.5, `${lo} ${hi}`);
+  // Spells: neighbouring pieces are closer in pace than pieces far apart.
+  const gap = k => paces.slice(k).reduce((sum, p, i) => sum + Math.abs(p - paces[i]), 0) / (paces.length - k);
+  assert.ok(gap(1) < gap(30) / 2, `${gap(1)} ${gap(30)}`);
+  bot.drift(3);
+  assert.ok(bot.pace() <= .1);
+});
+
+test("a tall stack is played faster", () => {
+  const bot = planner();
+  bot.state.gravity = 1;
+  const at = height => { bot.state.height = height; return bot.pace(); };
+  assert.equal(at(4), 1);
+  assert.equal(at(9), .75);
+  assert.equal(at(13), .5);
+  assert.equal(at(14), 0);  // almost full: pure speed
+  bot.state.versus = true;
+  assert.ok(Math.abs(at(4)-.2) < 1e-9);  // 1v1: cut to 20%
 });
 
 test("movement speeds up with measured gravity", () => {
