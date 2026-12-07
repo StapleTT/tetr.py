@@ -11,7 +11,7 @@ A Tetris bot for TETR.IO, plus a local Python simulator for tuning its planner.
 ## Use
 
 - Start a game on [tetr.io](https://tetr.io), then press <kbd>`</kbd> (backquote) to start or stop the bot.
-- A status panel shows what the bot is doing.
+- The panel in the bottom-left corner shows the version. Press <kbd>\\</kbd> (backslash) to show or hide what the bot is doing and its stats.
 - The bot plays by sending TETR.IO's default keys, so keep these bindings in the game's controls:
 
   | Action | Key |

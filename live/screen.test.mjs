@@ -495,7 +495,7 @@ test("document-start WebGL capture, fixed default bindings and verified keyboard
       draw(); c.focus();
     });
     await page.keyboard.press("F9");
-    assert.match(await page.locator("output").innerText(), /^v[\d.]+ Screen player ready, ` starts/);
+    assert.match(await page.locator("output").innerText(), /^tetr\.py\s+v[\d.]+$/);
     await page.keyboard.press("Backquote");
     await page.waitForFunction(()=>tetrScreenBot.state.turns>=2 || !tetrScreenBot.state.running);
     const {state,events}=await page.evaluate(()=>{

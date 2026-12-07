@@ -8,7 +8,7 @@ import vm from "node:vm";
 function planner(random = 0.99) {
   class HTMLCanvasElement {}
   const page = {HTMLCanvasElement, performance, addEventListener() {}, console,
-    document: {createElement: () => ({style: {}}), documentElement: {append() {}}, body: {}, addEventListener() {}}};
+    document: {createElement: () => ({style: {}, append() {}, replaceChildren() {}}), documentElement: {append() {}}, body: {}, addEventListener() {}}};
   page.window = page;
   vm.createContext(page);
   if (random !== null) vm.runInContext(`Math.random = () => ${random};`, page);

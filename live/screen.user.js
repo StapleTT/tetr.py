@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO screen player
 // @namespace    tetr.py
-// @version      2.81
+// @version      2.82
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -28,21 +28,32 @@
     down: ["ArrowDown", "ArrowDown", 40]
   };
   // Shown in the panel; keep in step with @version above.
-  const VERSION = "2.81";
-  const state = {running: false, message: "Screen player ready, ` starts", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
+  const VERSION = "2.82";
+  const state = {running: false, message: "Ready", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
   let frame, geometry, panel, generation = 0, buffer = new Uint8Array(0);
   let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0, rival, rivalFound, rivalAt=-Infinity;
-  // The panel also shows what the bot is doing right now, so a screen recording shows
-  // where it spends its time.
-  let doing = "";
+  // The panel shows only the name and version; \ opens what the bot is doing right now,
+  // so a screen recording shows where it spends its time.
+  let doing = "", details = false;
+  // TETR.IO's own menu block: its HUN and PFW faces, #181c27 with lit top and shaded bottom edges.
+  const PANEL = "position:fixed;bottom:8px;left:8px;z-index:2147483647;pointer-events:none;box-sizing:border-box;max-width:min(46em,calc(100vw - 16px));" +
+    "background:#181c27;border-top:3px solid #283145;border-bottom:3px solid #0f1117;border-radius:3px;padding:5px 10px 6px;color:#dee3fc;font:12px/1.45 PFW,ui-monospace,monospace";
   function message(value, now = doing) {
     state.message = value; doing = now;
     if (!panel) {
       panel = document.createElement("output");
-      panel.style.cssText = "position:fixed;bottom:4px;left:4px;z-index:2147483647;background:#171717;color:white;padding:4px;font:13px sans-serif;pointer-events:none";
+      panel.style.cssText = PANEL;
       document.documentElement.append(panel);
     }
-    panel.textContent = "v" + VERSION + " " + value + (doing ? " · " + doing : "");
+    const line = (text, css) => Object.assign(document.createElement("div"), {textContent: text, style: css});
+    const head = line("", "display:flex;align-items:baseline;gap:.6em;white-space:nowrap");
+    head.append(line("tetr.py", "font:16px HUN,sans-serif;letter-spacing:.02em"), line("v" + VERSION, "color:#7a91c8"));
+    panel.replaceChildren(head);
+    if (!details) return;
+    const [status, ...rest] = value.split("\n");
+    panel.append(line(status + (doing ? " · " + doing : ""), "margin-top:4px;color:#dee3fc"));
+    for (const text of rest) panel.append(line(text, "color:#7a91c8"));
+    panel.append(line((state.running ? "` stop" : "` start") + "   \\ hide", "margin-top:4px;padding-top:4px;border-top:1px solid #283145;color:#7a91c8;white-space:pre"));
   }
   const phase = now => message(state.message, now);
   if (document.body) message(state.message);
@@ -1067,7 +1078,7 @@
       requestAnimationFrame(measure);
     };
     requestAnimationFrame(measure);
-    message("Reading board, ` stops");
+    message("Reading board");
     let fails=0;
     try {
       while (generation===run) try {
@@ -1088,28 +1099,29 @@
           if (state.burst>0) state.burst--;
           else if (Math.random()<human.burstChance) state.burst=Math.round(between(human.burstPieces));
           message("Playing - "+state.turns+" drops, "+state.tetrises+" tetrises, "+state.spins+" T-spins"+
-            (state.burst ? " (burst)" : "")+" | incoming "+s.incoming+" ("+s.ready+" due)"+
-            (state.versus ? ", 1v1 opponent "+(state.rival ? state.rival.height+" high +"+state.rival.incoming : "unread") : "")+", combo "+Math.max(0,state.combo)+", b2b "+state.b2b+", gravity "+state.gravity.toFixed(1)+" rows/s, "+
-            (state.softDrop ? "soft drop "+Math.round(state.softDrop)+" rows/s"+(state.softDrop<30 ? " (raise SDF in Config > Handling)" : "")+", " : "")+state.drifts+" drifts"+(state.drift ? " (last: "+state.drift+")" : "")+", "+(state.rereads||0)+" misreads fixed by reading again"+", slowest frame "+Math.round(state.slowest)+
-            "ms, read "+state.readMs.toFixed(1)+"ms, "+state.misses+" misses"+(state.misses ? " (last: "+state.issue+")" : "")+", ` stops");
+            (state.burst ? " (burst)" : "")+"\nIncoming "+s.incoming+" ("+s.ready+" due)"+
+            (state.versus ? ", 1v1 opponent "+(state.rival ? state.rival.height+" high +"+state.rival.incoming : "unread") : "")+", combo "+Math.max(0,state.combo)+", b2b "+state.b2b+"\nGravity "+state.gravity.toFixed(1)+" rows/s"+
+            (state.softDrop ? ", soft drop "+Math.round(state.softDrop)+" rows/s"+(state.softDrop<30 ? " (raise SDF in Config > Handling)" : "") : "")+"\n"+state.drifts+" drifts"+(state.drift ? " (last: "+state.drift+")" : "")+", "+(state.rereads||0)+" misreads fixed by reading again"+"\nSlowest frame "+Math.round(state.slowest)+
+            "ms, read "+state.readMs.toFixed(1)+"ms, "+state.misses+" misses"+(state.misses ? " (last: "+state.issue+")" : ""));
           state.slowest=0;
-        } else if (++fails>=3) message("Waiting - "+state.issue+", ` stops");
+        } else if (++fails>=3) message("Waiting - "+state.issue);
       } catch (err) {
         // A hidden tab or a stop ends play. Any other error is one bad turn: once it ended
         // the whole match, and the pieces fell down the middle from then on.
         if (generation!==run || document.hidden) throw err;
         console.error(err);
         state.misses++; state.issue="Error: "+err.message;
-        message("Waiting - "+state.issue+", ` stops");
+        message("Waiting - "+state.issue);
         await sleep(100);
       }
     } catch (err) { if (run===generation) stop(err.message); }
   }
   addEventListener("keydown",event=>{
-    if (!event.isTrusted || event.code!=="Backquote") return;
+    if (!event.isTrusted || (event.code!=="Backquote" && event.code!=="Backslash")) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (event.repeat) return;
-    if (state.running) stop();
+    if (event.code==="Backslash") { details=!details; message(state.message); }
+    else if (state.running) stop();
     else play();
   },true);
   window.tetrScreenBot={drift,state,start:play,stop,observe,decide,land,shape,score,attack,fall,pace,debug:()=>debugInfo};
