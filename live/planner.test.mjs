@@ -12,7 +12,9 @@ function planner(random = 0.99) {
   page.window = page;
   vm.createContext(page);
   if (random !== null) vm.runInContext(`Math.random = () => ${random};`, page);
-  vm.runInContext(readFileSync(new URL("screen.user.js", import.meta.url), "utf8"), page);
+  vm.runInContext(readFileSync(new URL("screen.user.js", import.meta.url), "utf8").replace("window.tetrScreenBot={",
+    "window.tetrScreenBot={think:()=>wait(human.think,human.burstThink),tap:()=>wait(human.tap,human.burstTap),"), page);
+  page.setTimeout = (fn, ms) => fn(ms);
   return page.tetrScreenBot;
 }
 const row = text => [...text].reduce((bits, c, x) => c === "#" ? bits | 1 << x : bits, 0);
@@ -229,16 +231,28 @@ test("tempo wanders in spells, and never stays slow while garbage is coming", ()
   assert.ok(bot.pace() <= .1);
 });
 
-test("a tall stack is played faster", () => {
+test("a tall stack is played faster", async () => {
   const bot = planner();
   bot.state.gravity = 1;
   const at = height => { bot.state.height = height; return bot.pace(); };
   assert.equal(at(4), .5);
   assert.equal(at(9), .375);
   assert.equal(at(13), .25);
-  assert.equal(at(14), 0);  // almost full: pure speed
+  assert.equal(at(14), at(13));
+  assert.equal(at(20), .25);
   bot.state.versus = true;
   assert.ok(Math.abs(at(4)-.2) < 1e-9);  // 1v1: cut to 20%
+  bot.state.gravity = 30;
+  bot.state.tempo = -.9;
+  bot.state.burst = 3;
+  assert.ok(at(18) > 0);
+  // Minimum delays: full on slow floors, shrinking as gravity rises.
+  const close = (a, b) => assert.ok(Math.abs(a - b) < .01, a + " is not " + b);
+  for (const [gravity, think, tap] of [[1, 130, 35], [3, 130, 35], [6, 43.33, 11.67], [30, 17.33, 4.67]]) {
+    bot.state.gravity = gravity;
+    close(await bot.think(), think);
+    close(await bot.tap(), tap);
+  }
 });
 
 test("movement speeds up with measured gravity", () => {

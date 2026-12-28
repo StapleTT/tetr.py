@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO screen player
 // @namespace    tetr.py
-// @version      2.82
+// @version      2.88
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -28,7 +28,7 @@
     down: ["ArrowDown", "ArrowDown", 40]
   };
   // Shown in the panel; keep in step with @version above.
-  const VERSION = "2.82";
+  const VERSION = "2.88";
   const state = {running: false, message: "Ready", turns: 0, observed: null, predicted: null, drifts: 0, combo: -1, b2b: 0};
   let frame, geometry, panel, generation = 0, buffer = new Uint8Array(0);
   let readingIssue, debugInfo, lastScan=-Infinity, lostSince=0, pieceless=0, home, fullSince=0, rival, rivalFound, rivalAt=-Infinity;
@@ -118,7 +118,12 @@
         let start = x;
         while (start > 0 && borderColor(start-1,y) === color) start--;
         while (x < frame.width && borderColor(x,y) === color) x++;
-        const end = x-1, above = y-8, len = end-start;
+        const end = x-1, len = end-start;
+        // Quick Play's frame cuts the board's bottom corners at an angle, about .3 cells high.
+        // Uprights looked for a fixed 8px up were found on that slant once a cell passed 30px
+        // or so, a few pixels inside the real ones: our board failed and a small spectated one
+        // was read. The run is 10-12 cells long, so this looks half a cell up or more.
+        const above = y-Math.max(8,Math.ceil(len*.05));
         // A border is a thin line; a run that is the same color just above is bright artwork.
         if (len < 40 || [.25,.5,.75].every(n => borderColor(start+n*len,y-3) === color)) continue;
         // Thin anti-aliased borders can end the run a few pixels off the uprights.
@@ -179,8 +184,9 @@
       sum = [0,0,0]; count = 0;
     };
     // Box interiors start below the HOLD/NEXT header (row 1.16) and end at row 15.8; the
-    // Quick Play frame around them is orange, which reads as an L.
-    for (let row = 1.25; row < (limit===1 ? 4 : 15.75) && result.length<limit; row+=.25) {
+    // Quick Play frame around them is orange, which reads as an L. Cells measure up to .25px
+    // large, which puts row 1.25 on the header of a small board; pieces start at row 1.57.
+    for (let row = 1.5; row < (limit===1 ? 4 : 15.75) && result.length<limit; row+=.25) {
       let found = false;
       for (let col=left; col<right; col+=.25) {
         const p = pixel(g.x+col*g.cell,g.bottom+(row-20)*g.cell);
@@ -255,7 +261,9 @@
     forms[kind] = boxes[kind].map(normalize);
     corner[kind] = boxes[kind].map(c=>[Math.min(...c.map(p=>p[0])),Math.min(...c.map(p=>p[1]))]);
   }
-  function observe(locked) {
+  // narrow: only the board is read, not hold, queue or meter, while a piece is being moved. In
+  // Firefox and Zen fetching the pixels is nearly all of a read (30-48ms, analysis under 1ms).
+  function observe(locked, narrow=false) {
     readingIssue = "Game canvas unavailable. Start a game and press `.";
     const source = document.querySelector("canvas#pixi, #pixi canvas"), gl = source && contexts.get(source);
     if (!gl || gl.isContextLost()) return null;
@@ -265,7 +273,10 @@
       if (buffer.length<w*h*4) buffer=new Uint8Array(w*h*4);
       const bound=gl.getParameter(gl.FRAMEBUFFER_BINDING);
       if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      const t=performance.now();
       gl.readPixels(ox,H-oy-h,w,h,gl.RGBA,gl.UNSIGNED_BYTE,buffer);
+      const k=narrow ? "narrowMs" : "fullMs";
+      state[k]=.9*(state[k] ?? performance.now()-t)+.1*(performance.now()-t);
       if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER,bound);
       frame={ox,oy,width:w,height:h,W,H,data:buffer,premultiplied:gl.getContextAttributes().premultipliedAlpha};
     };
@@ -275,8 +286,9 @@
       // Only the board, hold and queue are read. One spare cell on each side keeps a
       // bumped board inside the area.
       const {x,right,bottom,cell}=geometry;
-      const ox=Math.max(0,Math.floor(x-6*cell)), oy=Math.max(0,Math.floor(bottom-24*cell));
-      read(ox,oy,Math.min(W,Math.ceil(right+6*cell))-ox,Math.min(H,Math.ceil(bottom+cell+2))-oy);
+      const side=(narrow ? 1.2 : 6)*cell;
+      const ox=Math.max(0,Math.floor(x-side)), oy=Math.max(0,Math.floor(bottom-24*cell));
+      read(ox,oy,Math.min(W,Math.ceil(right+side))-ox,Math.min(H,Math.ceil(bottom+cell+2))-oy);
       // Bumps always settle back where the full scan found the board, so that is where
       // reading falls back to. Tracked away from it, the frame around the name plate half
       // a cell below the board passed every check, and a frame colour the reader does not
@@ -335,9 +347,19 @@
     // and the piece spawns over them, out of a 2-row read. The bot then waited until it had
     // fallen into view, and the opponent finished it off meanwhile.
     for (let y=floor-4;y<20;y++) for (let col=0;col<10;col++) {
-      // Under the danger sign columns 1-2 are as planned (empty with no plan).
+      // Under the danger sign columns 1-2 are as planned. With no plan, cells it does not cover
+      // (its rows reach past it) are read, and those under its yellow are empty: all of them
+      // taken as empty, filled cells went missing from the plans after it, most of the drifts
+      // left in Quick Play.
       if (!col) hidden=y>=0 && sign(geometry,bottom+(y-floor-19.5)*cell);
-      if (hidden && col<2) { if (locked && locked[y]>>col & 1) board[y]|=1<<col; continue; }
+      if (hidden && col<2) {
+        const filled=()=>probes.filter(([dx,dy])=>{
+          const p=pixel(x+(col+dx)*cell,bottom+(y-floor-20+dy)*cell), k=colour(p);
+          return k ? k!=="O" : Math.max(...p)-Math.min(...p)<40 && Math.min(...p)>61;
+        }).length>=3;
+        if (locked ? locked[y]>>col & 1 : filled()) board[y]|=1<<col;
+        continue;
+      }
       const votes={}, top=y-floor<0;
       for (const [dx,dy] of probes) {
         const p=pixel(x+(col+dx)*cell,bottom+(y-floor-20+dy)*cell);
@@ -421,6 +443,13 @@
       }
       if (found.size===1) candidates=[...found.values()];
     }
+    // Bright background art just above the board (Quick Play's gold staircase on floor 2) reads as
+    // O or L cells and joins a piece of that kind in the top row into a shape that is no piece.
+    // The rows above are then left out, for a piece whole on the board and touching its top.
+    if (candidates.length!==1) {
+      const inside=find(new Map([...cells].filter(([i])=>i>=0)),true).filter(c=>c.y===0);
+      if (inside.length===1) candidates=inside;
+    }
     debugInfo={geometry,cells:[...cells],candidates};
     readingIssue = "Board found, but no single falling piece was recognized ("+candidates.length+" candidates).";
     if (candidates.length!==1) {
@@ -477,8 +506,8 @@
   // high gravity it reaches the stack at once and slides and turns along the surface.
   const falls=()=>{
     const g=state.gravity||0;
-    return {lead:g*(Math.max((human.think[0]+human.think[1])/2*pace(),state.planMs||0)/1000+.035),
-      key:g*((human.tap[0]+human.tap[1])/2*pace()/1000+.017)};
+    return {lead:g*(Math.max(duration(human.think,(human.think[0]+human.think[1])/2),state.planMs||0)/1000+Math.max(.035,(state.readMs||0)/1000)),
+      key:g*(duration(human.tap,(human.tap[0]+human.tap[1])/2)/1000+.017)};
   };
   function search(board,kind,r0,x0,y0,fall=falls()) {
     // Every resting spot reachable with shifts, kicked rotations and soft drop, each with
@@ -824,7 +853,13 @@
   // self-play take it in one go.
   const decide=s=>{ const g=plan(s); let r; while (!(r=g.next()).done); return r.value; };
   async function planned(s) {
-    for (const g=plan(s);;) { const r=g.next(); if (r.done) return r.value; await new Promise(go=>setTimeout(go)); }
+    // Each yield costs 4ms or more, so only once 8ms of planning have gone by.
+    let t=performance.now();
+    for (const g=plan(s);;) {
+      const r=g.next();
+      if (r.done) return r.value;
+      if (performance.now()-t>=8) { await new Promise(go=>setTimeout(go)); t=performance.now(); }
+    }
   }
   function route(o,board) {
     const steps=[];
@@ -874,19 +909,23 @@
     state.tempo=Math.max(-.9,Math.min(.9,.92*(state.tempo||0)+noise));
     if (incoming) state.tempo=Math.min(state.tempo,0);
   };
-  // A tall stack is played faster, as a human does under pressure: full delays up to 6 rows,
-  // half from 12, and none at all from 14, where only speed and line clears count.
+  // Panic changes search depth and move choice only.
   const panic=()=>(state.height||0)>=14;
   // Against a 1v1 opponent speed is attack: there delays are cut to 20%. Full ones gave 1.46
   // pieces/s, halved 1.56-1.59, 30% 1.73-2.2, against opponents' 1.66-2.10; the frames each
   // key waits to be seen on screen, and planning, are most of what is left.
   // Quick Play plays 1.5x as fast throughout, and twice as fast on the first floors
   // (delays at most half length).
-  const fallPace=()=>{ const c=Math.max(.1,Math.min(1,(3/(state.gravity||0))**2)); return state.versus ? c : Math.min(.5,c/1.5); };
-  const pace=()=>panic() ? 0 : fallPace()*Math.exp(state.tempo||0)*
+  const gravityPace=()=>Math.max(.1,Math.min(1,(3/(state.gravity||0))**2));
+  const fallPace=()=>{ const c=gravityPace(); return state.versus ? c : Math.min(.5,c/1.5); };
+  const pace=()=>fallPace()*Math.exp(state.tempo||0)*
     Math.max(.5,Math.min(1,1.5-(state.height||0)/12))*(state.versus ? .2 : 1);
+  // Keep the gravity forecast and execution on the same minimum timings: 130ms to think and
+  // 35ms a key up to 3.5 rows/s, shrinking with gravity to 17ms and 5ms from 9.5. Fixed ones
+  // could not keep up: simulated at 10 rows/s, 1.7 pieces/s against 3.2.
+  const duration=(range,ms)=>Math.max((range===human.think ? 130 : 35)*Math.min(1,gravityPace()*4/3),ms*pace());
   // spent: ms already gone on the way (planning), taken off the delay.
-  const wait=(normal,burst,extra=0,spent=0)=>sleep(Math.max(0,(between(state.burst>0 ? burst : normal)+extra)*pace()-spent));
+  const wait=(normal,burst,extra=0,spent=0)=>sleep(Math.max(0,duration(normal,between(state.burst>0 ? burst : normal)+extra)-spent));
   // rAF callbacks run in registration order, so ours may fire before the game renders.
   // The task queued from rAF runs after every rAF callback, on the frame just drawn.
   const tick=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve)));
@@ -908,11 +947,11 @@
     key(action,"keydown",run);
     try { await tick(); } finally { key(action,"keyup",run); }
   }
-  async function waitFor(run,predicate,locked,frames=120) {
+  async function waitFor(run,predicate,locked,frames=120,narrow=false) {
     for (let i=0;i<frames && generation===run;i++) {
       await tick();
       if (generation!==run) return null;
-      const started=performance.now(), s=observe(locked);
+      const started=performance.now(), s=observe(locked,narrow);
       state.readMs=state.readMs*.9+(performance.now()-started)*.1;
       state.observed=s;
       if (s) fall(s);
@@ -936,15 +975,26 @@
       // In a 1v1 match one turn in ten read a single cell off the plan, low in the stack, after
       // every kind of piece: a misread, not a misplacement, which moves 4 cells. One or two
       // cells off are read once more before the combo is given up.
-      if (more+less<=2 && !state.recheck) {
+      // A misplaced piece adds as many cells as it leaves out. One to three cells only added or
+      // only missing are an effect drawn over the board (attack numbers, sparks, flares), so
+      // the plan is kept; twice in a row at most, in case the plan is what was misread.
+      const effect=more!==less && more+less<=3 && (state.kept||0)<2;
+      const text=row=>[...Array(10).keys()].map(x=>row>>x & 1 ? "#" : ".").join("");
+      const grid=rows.slice(0,3).map(n=>"\n  row "+n+" "+text(was[20-n])+" read "+text(s.board[20-n])).join("");
+      if (effect) {
+        state.kept=(state.kept||0)+1; state.effects++;
+        state.effect="+"+more+"/-"+less+grid;
+        s={...s,board:was.slice()};
+      } else if (more+less<=2 && !state.recheck) {
         state.recheck=was; state.predicted=null;
         state.issue="Board read "+(more+less)+" cell(s) off the plan, reading again";
         return false;
-      }
-      state.drifts++; state.combo=-1;
-      state.drift="+"+more+"/-"+less+" cells, rows "+rows.at(-1)+"-"+rows[0]+", after "+state.move+(state.recheck ? ", read twice" : "");
+      } else {
+      state.kept=0; state.drifts++; state.combo=-1;
+      state.drift="+"+more+"/-"+less+" cells, rows "+rows.at(-1)+"-"+rows[0]+", after "+state.move+(state.recheck ? ", read twice" : "")+grid;
       console.debug("tetr bot drift",state.drift,{planned:was,read:s.board});
-    } else if (state.recheck) state.rereads=(state.rereads||0)+1;
+      }
+    } else { state.kept=0; if (state.recheck) state.rereads=(state.rereads||0)+1; }
     state.predicted=state.recheck=null;
     state.height=shape(s.board).max+(s.floor||0);  // fatigue's permanent lines take rows too
     state.measuring=true;
@@ -967,16 +1017,16 @@
       return v ? "held" : false;
     }
     // Incoming garbage rises a row a frame while the next piece falls. A stack that only
-    // moved up keeps the plan (same column and turn, landing as many rows higher). A cell or
-    // two flickering for a frame (sparkles and text crossing the board) is not a lock, which
+    // moved up keeps the plan (same column and turn, landing as many rows higher). Up to three
+    // cells flickering for a frame (sparkles and text crossing the board) is not a lock, which
     // adds four. Anything else is a surprise and replanned.
-    const kind=s.active.kind;
+    const kind=s.active.kind, queue=s.queue;
     let locked=s.board, shift=0;
     const risen=b=>{
       for (let k=0;k<=8;k++) if (String(b.slice(0,20-k))===String(locked.slice(k))) return k;
       return -1;
     };
-    const flicker=b=>b.reduce((n,row,y)=>{ for (let d=row^locked[y];d;d&=d-1) n++; return n; },0)<=2;
+    const flicker=b=>b.reduce((n,row,y)=>{ for (let d=row^locked[y];d;d&=d-1) n++; return n; },0)<=3;
     const same=v=>v.active.kind===kind && (risen(v.board)>=0 || flicker(v.board));
     const follow=v=>{ const k=risen(v.board); if (k>0) { locked=v.board; shift+=k; } };
     const at=(v,r,x,y)=>v.active.x===x+corner[kind][r][0] && (y===undefined || v.active.y===y+corner[kind][r][1]) &&
@@ -999,7 +1049,7 @@
         let unread=0;
         try {
           for (let f=0;f<600;f++) {
-            const v=await waitFor(run,()=>true,locked,1);
+            const v=await waitFor(run,()=>true,locked,1,true);
             if (generation!==run) return false;
             if (!v) { if (++unread>=30) break; continue; }
             unread=0; s=v;
@@ -1031,7 +1081,7 @@
           if (!same(v)) return true;
           follow(v);
           return at(v,step.r,step.x,grounded ? step.y-shift : undefined);
-        },locked,8);
+        },locked,8,true);
       }
       if (!s) return false;
       if (!same(s)) { state.issue="Piece locked or changed mid-move"; return false; }
@@ -1043,7 +1093,6 @@
     while (fits(locked,kind,p.r,p.x,y+1)) y++;
     if (y!==p.y-shift) { state.issue="Visible landing changed before drop"; return false; }
     await wait(human.tap,human.burstTap);
-    const before=s;
     state.measuring=false;
     phase("drop");
     await tap("drop",run);
@@ -1060,14 +1109,18 @@
     state.b2b=lines===4 || spin && lines ? state.b2b+1 : lines ? 0 : state.b2b;
     if (o.landed.lines===4) state.tetrises++;
     if (o.landed.spin) state.spins++;
-    const board=String(locked);
-    return await waitFor(run,v=>String(v.board)!==board || v.queue!==before.queue ||
-      v.active.kind!==kind || v.active.y<s.active.y) ? "dropped" : false;
+    const board=String(locked), expected=String(state.predicted);
+    const v=await waitFor(run,v=>String(v.board)!==board || v.queue!==queue ||
+      v.active.kind!==kind || v.active.y<s.active.y);
+    // The planned board with the next piece over it has settled: play() need not read it again.
+    if (v && String(v.board)===expected && v.queue!==queue && settled(v)) state.next=v;
+    return v ? "dropped" : false;
   }
+  const settled=v=>!state.expect || v.board.filter(Boolean).length>=state.expect.rows || performance.now()>state.expect.until;
   async function play() {
     if (state.running) return;
     const run=++generation;
-    Object.assign(state,{running:true,turns:0,misses:0,missed:{},combo:-1,b2b:0,predicted:null,recheck:null,rereads:0,drift:"",drifts:0,held:false,slowest:0,readMs:0,gravity:0,rows:0,watched:0,measuring:false,
+    Object.assign(state,{running:true,turns:0,misses:0,missed:{},combo:-1,b2b:0,predicted:null,recheck:null,next:null,expect:false,rereads:0,drift:"",drifts:0,effect:"",effects:0,kept:0,began:performance.now(),held:false,slowest:0,readMs:0,gravity:0,rows:0,watched:0,measuring:false,
       burst:0,tempo:0,height:0,tetrises:0,spins:0});
     geometry=null; lastScan=-Infinity;
     // Longest gap between rendered frames, shown so stutter can be measured.
@@ -1086,9 +1139,9 @@
         // predicted stack lets a piece that already landed be read during its lock delay.
         let last;
         phase("reading");
-        const s=await waitFor(run,v=>{ const b=String(v.board)+v.active.kind, ok=b===last; last=b;
-          return ok && (!state.expect || v.board.filter(Boolean).length>=state.expect.rows || performance.now()>state.expect.until); },state.predicted);
-        state.expect=false;
+        const s=state.next || await waitFor(run,v=>{ const b=String(v.board)+v.active.kind, ok=b===last; last=b;
+          return ok && settled(v); },state.predicted);
+        state.expect=false; state.next=null;
         const result=s && await turn(run,s);
         if (generation!==run) return;
         if (!result) { state.misses++; state.missed[state.issue]=(state.missed[state.issue]||0)+1; }
@@ -1101,7 +1154,10 @@
           message("Playing - "+state.turns+" drops, "+state.tetrises+" tetrises, "+state.spins+" T-spins"+
             (state.burst ? " (burst)" : "")+"\nIncoming "+s.incoming+" ("+s.ready+" due)"+
             (state.versus ? ", 1v1 opponent "+(state.rival ? state.rival.height+" high +"+state.rival.incoming : "unread") : "")+", combo "+Math.max(0,state.combo)+", b2b "+state.b2b+"\nGravity "+state.gravity.toFixed(1)+" rows/s"+
-            (state.softDrop ? ", soft drop "+Math.round(state.softDrop)+" rows/s"+(state.softDrop<30 ? " (raise SDF in Config > Handling)" : "") : "")+"\n"+state.drifts+" drifts"+(state.drift ? " (last: "+state.drift+")" : "")+", "+(state.rereads||0)+" misreads fixed by reading again"+"\nSlowest frame "+Math.round(state.slowest)+
+            (state.softDrop ? ", soft drop "+Math.round(state.softDrop)+" rows/s"+(state.softDrop<30 ? " (raise SDF in Config > Handling)" : "") : "")+"\n"+state.drifts+" drifts"+(state.drift ? " (last: "+state.drift+")" : "")+", "+(state.rereads||0)+" misreads fixed by reading again"+
+            "\n"+state.effects+" effects over the board ignored"+(state.effect ? " (last: "+state.effect+")" : "")+
+            "\n"+(state.turns/((performance.now()-state.began)/1000)).toFixed(2)+" pieces/s, plan "+Math.round(state.planMs||0)+"ms, pixels "+Math.round(state.fullMs||0)+"ms full "+Math.round(state.narrowMs||0)+"ms board only"+
+            "\nSlowest frame "+Math.round(state.slowest)+
             "ms, read "+state.readMs.toFixed(1)+"ms, "+state.misses+" misses"+(state.misses ? " (last: "+state.issue+")" : ""));
           state.slowest=0;
         } else if (++fails>=3) message("Waiting - "+state.issue);
